@@ -31,6 +31,8 @@ The ignored Rust test, `role_routes_test::audited_write_role_matrix`, requires a
 
 | F9 | Register search compared stored and supplied text with their original case and spaces. | Collapse whitespace and match case-insensitive literal substrings in live and demo searches. | audited_write_role_matrix exercises a mixed-case gate reference with different spaces on both sides. | handlers.rs, role_routes_test.rs, mockAdapter.ts |
 
+| F10 | An unresolved initial session request kept protected routes on their loading screen. | End the initial check at eight seconds, return to login with an explanation and ignore late responses. | sessionTimeout.test.tsx | AuthContext.tsx, LoginPage.tsx |
+
 ## OPEN DECISIONS
 
 * OVERVIEW_ROLES accepts a comma-separated role list. Overview access default changed for qc and gate_doc to 403, pending KPMPL confirmation.

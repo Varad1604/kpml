@@ -6,6 +6,7 @@ import { onSessionExpired } from './sessionEvents';
 interface AuthCtx {
   user: User | null;
   ready: boolean;
+  sessionTimedOut: boolean;
   /** True after the server ended the session (401 on a normal call). Cleared by the next login. */
   sessionExpired: boolean;
   login: (u: string, p: string) => Promise<User>;
@@ -19,9 +20,24 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [ready, setReady] = useState(false);
   const [sessionExpired, setSessionExpired] = useState(false);
+  const [sessionTimedOut, setSessionTimedOut] = useState(false);
+  const initialCheck = useRef(0);
 
   useEffect(() => {
-    api.me().then(setUser).catch(() => setUser(null)).finally(() => setReady(true));
+    const check = ++initialCheck.current;
+    const timer = window.setTimeout(() => {
+      if (initialCheck.current !== check) return;
+      initialCheck.current++;
+      setSessionTimedOut(true);
+      setReady(true);
+    }, 8000);
+    api.me().catch(() => null).then(me => {
+      window.clearTimeout(timer);
+      if (initialCheck.current !== check) return;
+      setUser(me);
+      setReady(true);
+    });
+    return () => { window.clearTimeout(timer); initialCheck.current++; };
   }, []);
 
   const userRef = useRef<User | null>(null);
@@ -39,6 +55,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const login = useCallback(async (u: string, p: string) => {
     const me = await api.login(u, p);
+    initialCheck.current++;
+    setReady(true);
+    setSessionTimedOut(false);
     setSessionExpired(false);
     setUser(me);
     return me;
@@ -54,7 +73,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return me;
   }, []);
 
-  const value = useMemo(() => ({ user, ready, sessionExpired, login, logout, refresh }), [user, ready, sessionExpired, login, logout, refresh]);
+  const value = useMemo(() => ({ user, ready, sessionExpired, sessionTimedOut, login, logout, refresh }), [user, ready, sessionExpired, sessionTimedOut, login, logout, refresh]);
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
 

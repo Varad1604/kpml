@@ -22,7 +22,7 @@ const DemoRolePicker =
 
 /** Sign in. No self-registration. The demo account picker exists only when APP_MODE=demo. */
 export function LoginPage() {
-  const { user, login, sessionExpired } = useAuth();
+  const { user, login, sessionExpired, sessionTimedOut } = useAuth();
   const navigate = useNavigate();
   const loc = useLocation();
   const returnTo = safeReturnPath((loc.state as LoginRedirectState | null)?.from);
@@ -68,6 +68,7 @@ export function LoginPage() {
             <p className="mt-3 text-[16px] text-muted">Kaygaon Paper Mills</p>
             <SafeForm onSubmit={onSubmit} noValidate className="mt-9 flex flex-col gap-5">
               {error && <Alert tone="danger">{error}</Alert>}
+              {!error && sessionTimedOut && <Alert tone="warning">Your session check timed out. Sign in to continue.</Alert>}
               {!error && sessionExpired && (
                 <Alert tone="warning" title="Your session has ended">Sign in again to continue{returnTo ? ' where you left off' : ''}. Anything not yet saved was not sent.</Alert>
               )}
