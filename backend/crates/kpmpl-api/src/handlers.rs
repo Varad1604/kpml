@@ -200,7 +200,7 @@ pub(crate) fn check_visit_list_query(q: &VisitListQuery, statuses: &[String]) ->
         }
     }
     if let Some(search) = &q.search {
-        if search.chars().count() > 100 || search.chars().any(char::is_control) {
+        if search.chars().count() > 100 || search.chars().any(|c| c.is_control() && !c.is_whitespace()) {
             return Err("search must be at most 100 characters with no control characters.".into());
         }
     }
@@ -874,12 +874,13 @@ pub async fn list_visits(
     let mut param_idx: usize = 1;
 
     if let Some(search) = &q.search {
-        conditions.push(format!("(official_gate_entry_ref LIKE ${} OR vehicle_number LIKE ${} OR supplier_display_name LIKE ${})", param_idx, param_idx + 1, param_idx + 2));
-        let like = format!("%{}%", search);
-        params.push(like.clone());
-        params.push(like.clone());
-        params.push(like);
-        param_idx += 3;
+        let fields = ["official_gate_entry_ref", "vehicle_number", "supplier_display_name"];
+        let matches: Vec<_> = fields.iter().map(|field| format!(
+            "strpos(lower(regexp_replace({field}, '[[:space:]]+', ' ', 'g')), lower(${param_idx})) > 0"
+        )).collect();
+        conditions.push(format!("({})", matches.join(" OR ")));
+        params.push(search.split_whitespace().collect::<Vec<_>>().join(" "));
+        param_idx += 1;
     }
     if !statuses.is_empty() {
         let placeholders: Vec<String> = statuses.iter().map(|_| { let p = param_idx; param_idx += 1; format!("${}", p) }).collect();

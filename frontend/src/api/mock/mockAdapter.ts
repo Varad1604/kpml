@@ -319,9 +319,10 @@ export const mockAdapter: ReceivingApi = {
     await delay();
     const db = load();
     requireAny(['receiving.view', 'docs.prepare'], db);
-    const s = (q.search ?? '').trim().toLowerCase();
+    const normalize = (value: string) => value.trim().replace(/\s+/g, ' ').toLowerCase();
+    const s = normalize(q.search ?? '');
     let rows = db.visits.filter((v) =>
-      !s || [v.officialGateEntryRef, v.vehicleNumber, v.supplierDisplayName, v.officialGrnRef ?? ''].some((f) => f.toLowerCase().includes(s)));
+      !s || [v.officialGateEntryRef, v.vehicleNumber, v.supplierDisplayName, v.officialGrnRef ?? ''].some((f) => normalize(f).includes(s)));
     if (q.qcStatus?.length) rows = rows.filter((v) => q.qcStatus!.includes(v.qcStatus));
     if (q.exitStatus) rows = rows.filter((v) => v.exitStatus === q.exitStatus);
     if (q.grnStatus) rows = rows.filter((v) => v.grnStatus === q.grnStatus);

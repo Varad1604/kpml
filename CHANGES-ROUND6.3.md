@@ -29,6 +29,8 @@ The ignored Rust test, `role_routes_test::audited_write_role_matrix`, requires a
 
 | F8 | The visit page interpreted inaccessible inspection details as missing readings. Open lists also waited for polling after a QC save. | Return the latest revision number and state alongside the visit, use them for the status and summary, and refresh mounted views on QC writes in this tab or another. | VisitDetailPage.test.tsx covers inaccessible readings and refresh notification. | handlers.rs, types.ts, VisitDetailPage.tsx, qcRefresh.ts, QcInspectionPage.tsx, QcQueuePage.tsx, ReceivingRegisterPage.tsx, GateArrivals.tsx, FollowUpListPage.tsx |
 
+| F9 | Register search compared stored and supplied text with their original case and spaces. | Collapse whitespace and match case-insensitive literal substrings in live and demo searches. | audited_write_role_matrix exercises a mixed-case gate reference with different spaces on both sides. | handlers.rs, role_routes_test.rs, mockAdapter.ts |
+
 ## OPEN DECISIONS
 
 * OVERVIEW_ROLES accepts a comma-separated role list. Overview access default changed for qc and gate_doc to 403, pending KPMPL confirmation.
