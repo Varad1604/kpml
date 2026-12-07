@@ -25,6 +25,8 @@ The ignored Rust test, `role_routes_test::audited_write_role_matrix`, requires a
 
 | F6 | QC read a capped queue and both screens filtered arrays in the browser. | Both lists request 50 sorted records per page and full counts by status. QC defaults to oldest arrival. | queue_and_documents_accept_paging_and_sort and audited_write_role_matrix verify the last four of 204 pending trucks and page two of a supplier-sorted package list. | guards.rs, handlers.rs, role_routes_test.rs, ReceivingApi.ts, httpAdapter.ts, mockAdapter.ts, QcQueuePage.tsx, DocumentPages.tsx, HomePage.tsx, useWorkPaging.tsx |
 
+| F7 | The register API accepted only the vehicle spelling. | Added plate to validation and mapped it to the identical vehicle ordering and tie-break. | plate_sort_alias_matches_vehicle | handlers.rs |
+
 ## OPEN DECISIONS
 
 * OVERVIEW_ROLES accepts a comma-separated role list. Overview access default changed for qc and gate_doc to 403, pending KPMPL confirmation.

@@ -165,13 +165,13 @@ pub(crate) fn bad_query(message: impl Into<String>) -> Response {
 /// R3-L2 / R3-M6: list filters are checked, not clamped, so junk is refused instead of ignored.
 /// Round 6.2 (U2): the Receiving Register sort options. Each maps to a fixed ORDER BY; the id
 /// tie-break keeps paging stable.
-pub(crate) const VISIT_SORTS: [&str; 6] = ["newest", "oldest", "gateEntry", "vehicle", "supplier", "supplierDesc"];
+pub(crate) const VISIT_SORTS: [&str; 7] = ["newest", "oldest", "gateEntry", "vehicle", "plate", "supplier", "supplierDesc"];
 
 pub(crate) fn visit_sort_order(sort: &str) -> &'static str {
     match sort {
         "oldest" => "COALESCE(arrived_at, created_at) ASC, id ASC",
         "gateEntry" => "official_gate_entry_ref ASC, id ASC",
-        "vehicle" => "vehicle_number ASC, id ASC",
+        "vehicle" | "plate" => "vehicle_number ASC, id ASC",
         "supplier" => "LOWER(supplier_display_name) ASC, id ASC",
         "supplierDesc" => "LOWER(supplier_display_name) DESC, id DESC",
         _ => "COALESCE(arrived_at, created_at) DESC, id DESC",
@@ -3661,6 +3661,16 @@ mod finding_tests {
         let raw = vec![". Power Contactor(3RT1036-1A)".into(), "= V BELT SPA-4000".into(), "WASTE PAPER".into(), "0.5HP PUMP".into()];
         assert_eq!(picker_materials(raw), vec!["WASTE PAPER", "0.5HP PUMP"]);
     }
+    #[test]
+    fn plate_sort_alias_matches_vehicle() {
+        let mut q = VisitListQuery { search: None, exit_status: None, grn_status: None, page: None, page_size: None, since_days: None, sort: Some("plate".into()) };
+        assert!(check_visit_list_query(&q, &[]).is_ok());
+        assert_eq!(visit_sort_order("plate"), visit_sort_order("vehicle"));
+        q.sort = Some("unknown".into());
+        let error = check_visit_list_query(&q, &[]).unwrap_err();
+        assert!(error.contains("plate") && error.contains("vehicle"));
+    }
+
     #[test]
     fn visit_sort_is_allow_listed() {
         // Round 6.2 check 18: only fixed sort keys; anything else is a 400.
