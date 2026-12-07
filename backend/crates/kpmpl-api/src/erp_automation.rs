@@ -215,6 +215,8 @@ impl ErpAutomation {
             return true;
         }
         let mut all_ok = true;
+        let mut any_read = false;
+        let mut partial = false;
         let mut polled_gate_register = false;
 
         for table in ERP_TABLES {
@@ -250,6 +252,8 @@ impl ErpAutomation {
             let mut gate_poll_succeeded = false;
             match self.poll_table(table, full).await {
                 Ok(result) => {
+                    any_read = true;
+                    partial |= result.status != "success";
                     gate_poll_succeeded = table.table_name == "GateInOut";
                     self.record_sync_log(&result).await;
                     if let Some(new_cursor) = &result.new_cursor {
@@ -303,6 +307,13 @@ impl ErpAutomation {
         }
         if polled_gate_register && !enrich {
             info!("DataMan receiving fields not refreshed this sweep");
+        }
+        let status = if all_ok && !partial { "ok" } else if any_read { "degraded" } else { "down" };
+        if let Err(error) = sqlx::query("INSERT INTO dataman_cycle_health (singleton,status,completed_at)
+            VALUES (true,$1,clock_timestamp()) ON CONFLICT (singleton) DO UPDATE
+            SET status=excluded.status, completed_at=excluded.completed_at")
+            .bind(status).execute(&self.pool).await {
+            error!(%error, "Could not record DataMan cycle health");
         }
         all_ok
     }

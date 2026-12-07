@@ -33,6 +33,8 @@ The ignored Rust test, `role_routes_test::audited_write_role_matrix`, requires a
 
 | F10 | An unresolved initial session request kept protected routes on their loading screen. | End the initial check at eight seconds, return to login with an explanation and ignore late responses. | sessionTimeout.test.tsx | AuthContext.tsx, LoginPage.tsx |
 
+| F11 | Health had no completed DataMan cycle result. | Record the outcome and completion time in PostgreSQL while holding the sync lock. Health returns dataman and lastSyncAt. Before the first cycle these are down and null. | audited_write_role_matrix checks the initial state, all three statuses and the timestamp. | erp_automation.rs, handlers.rs, role_routes_test.rs, 20261207000002_sync_cycle_health.sql |
+
 ## OPEN DECISIONS
 
 * OVERVIEW_ROLES accepts a comma-separated role list. Overview access default changed for qc and gate_doc to 403, pending KPMPL confirmation.

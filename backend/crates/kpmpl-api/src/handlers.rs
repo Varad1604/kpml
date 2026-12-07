@@ -5547,7 +5547,12 @@ pub async fn health(State(state): State<Arc<AppState>>) -> Response {
     };
     let docs = state.docs.ensure_ready().await.is_ok();
     let healthy = db && scanner == "ok" && docs;
+    let cycle = sqlx::query_as::<_, (String, chrono::DateTime<chrono::Utc>)>(
+        "SELECT status, completed_at FROM dataman_cycle_health WHERE singleton"
+    ).fetch_optional(&state.pool).await.ok().flatten();
     let body = json!({
+        "dataman": cycle.as_ref().map_or("down", |(status, _)| status.as_str()),
+        "lastSyncAt": cycle.as_ref().map(|(_, at)| at),
         "status": if healthy { "ok" } else { "degraded" },
         "database": if db { "ok" } else { "down" },
         "virusScanner": scanner,

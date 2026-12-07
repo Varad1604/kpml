@@ -1381,6 +1381,18 @@ async fn audited_write_role_matrix(pool: PgPool) -> Result<(), Box<dyn std::erro
             .assert_status(StatusCode::UNAUTHORIZED);
     }
     tokio::time::timeout(std::time::Duration::from_secs(3), scan_task).await???;
+    let health = server.get("/api/v1/health").add_header("x-requested-with", "kpmpl-web").await.json::<Value>();
+    assert_eq!(health["dataman"], "down");
+    assert_eq!(health.get("lastSyncAt"), Some(&Value::Null));
+    assert_eq!(health["database"], "ok");
+    assert_eq!(health["documentStore"], "ok");
+    for status in ["ok", "degraded", "down"] {
+        sqlx::query("INSERT INTO dataman_cycle_health VALUES (true,$1,now())
+            ON CONFLICT (singleton) DO UPDATE SET status=excluded.status").bind(status).execute(&pool).await?;
+        let health = server.get("/api/v1/health").add_header("x-requested-with", "kpmpl-web").await.json::<Value>();
+        assert_eq!(health["dataman"], status);
+        assert!(health["lastSyncAt"].as_str().is_some_and(|t| chrono::DateTime::parse_from_rfc3339(t).is_ok()));
+    }
     tokio::fs::remove_dir(document_root).await?;
     Ok(())
 }
