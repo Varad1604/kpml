@@ -1389,22 +1389,19 @@ fn valid_gate_text(value: &str, max: usize) -> bool {
         && !value.chars().any(|ch| ch.is_control() || is_unsafe_char(ch) || matches!(ch, '<' | '>'))
 }
 
-/// V-4 / U12: a name typed for a manual (non-DataMan) gate entry must be one
-/// the system already knows: from DataMan-imported trucks or the reference
-/// list Admin keeps. A new supplier or material is added there first.
-/// Same cleaning as the reference list: trim spaces/tabs/new lines, collapse inner runs, ignore case.
-fn norm_sql(expr: &str) -> String {
-    format!("lower(regexp_replace(btrim({expr}, E' \\t\\r\\n'), '\\s+', ' ', 'g'))")
+async fn approved_master_values(pool: &PgPool, kind: &str) -> Result<Vec<String>, ApiError> {
+    let groups: Vec<String> = std::env::var("RAW_MATERIAL_GROUPS").unwrap_or_else(|_| "raw material".into())
+        .split(',').map(|group| group.trim().to_lowercase()).filter(|group| !group.is_empty()).collect();
+    let names = sqlx::query_scalar("SELECT value FROM master_items WHERE kind=$1 AND approved AND active
+        AND (kind='supplier' OR lower(trim(item_group))=ANY($2)) ORDER BY normalized_value")
+        .bind(kind).bind(groups).fetch_all(pool).await.map_err(|_| accounting_database_error())?;
+    let names = clean_master_list(names);
+    Ok(if kind == "material" { picker_materials(names) } else { names })
 }
 
 async fn known_master_value(pool: &PgPool, kind: &str, value: &str) -> Result<bool, ApiError> {
-    let column = if kind == "supplier" { "supplier_display_name" } else { "material_display_name" };
-    let sql = format!(
-        "SELECT EXISTS (SELECT 1 FROM reference_data WHERE kind = $1 AND {n_value} = {n_input})
-             OR EXISTS (SELECT 1 FROM receiving_visits WHERE created_by = 'erp_automation' AND {n_col} = {n_input})",
-        n_value = norm_sql("value"), n_col = norm_sql(column), n_input = norm_sql("$2")
-    );
-    sqlx::query_scalar::<_, bool>(&sql).bind(kind).bind(value).fetch_one(pool).await.map_err(|_| accounting_database_error())
+    let normalized = value.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    Ok(approved_master_values(pool, kind).await?.iter().any(|name| name.to_lowercase() == normalized))
 }
 
 /// PATCH /receiving-visits/{id}
@@ -1654,24 +1651,12 @@ pub async fn get_reference_data(
         return err(error);
     }
 
-    let suppliers: Vec<String> = sqlx::query_scalar(
-        "SELECT supplier_display_name FROM receiving_visits WHERE created_by = 'erp_automation'
-         UNION SELECT value FROM reference_data WHERE kind = 'supplier'",
-    )
-    .fetch_all(&state.pool)
-    .await
-    .unwrap_or_default();
-    // Round 6.2 (check 1): the gate picker lists only materials that actually arrive on DataMan
-    // trucks. DataMan's ItemMast (reference_data 'material') is the whole stores item master,
-    // mostly spare parts (bearings, valves, contactors), so it no longer feeds the picker.
-    // The manual-entry master check (known_master_value) is unchanged and still accepts both.
-    let materials: Vec<String> = sqlx::query_scalar(
-        "SELECT material_display_name FROM receiving_visits WHERE created_by = 'erp_automation'",
-    )
-    .fetch_all(&state.pool)
-    .await
-    .unwrap_or_default();
-    let (suppliers, materials) = (clean_master_list(suppliers), picker_materials(clean_master_list(materials)));
+    let (suppliers, materials) = match tokio::try_join!(
+        approved_master_values(&state.pool, "supplier"), approved_master_values(&state.pool, "material")
+    ) {
+        Ok(values) => values,
+        Err(error) => return err(error),
+    };
     if state.erp_reads_enabled() && suppliers.is_empty() && materials.is_empty() {
         return err(ApiError::new("ERP_ERROR", "No supplier or material names are known yet.", 503));
     }
@@ -2809,6 +2794,32 @@ pub async fn export_receiving_csv(
 // ADMIN (§5.6)
 // ============================================================================
 
+pub async fn list_master_items(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let user = match require_user(State(state.clone()), headers).await { Ok(u) => u, Err(r) => return r };
+    if let Err(e) = authorize(&user, "admin.users") { return err(e); }
+    match sqlx::query_scalar::<_, serde_json::Value>("SELECT to_jsonb(m) FROM master_items m ORDER BY kind, normalized_value")
+        .fetch_all(&state.pool).await {
+        Ok(items) => ok(items), Err(_) => err(accounting_database_error())
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all="camelCase",deny_unknown_fields)]
+pub struct MasterDecision { approved: bool, active: bool, item_group: Option<String> }
+
+pub async fn review_master_item(State(state): State<Arc<AppState>>, headers: HeaderMap, Path(id): Path<Uuid>,
+    ApiJson(input): ApiJson<MasterDecision>) -> Response {
+    let user = match require_user(State(state.clone()), headers.clone()).await { Ok(u) => u, Err(r) => return r };
+    if let Err(e) = authorize(&user, "admin.users") { return err(e); }
+    if let Err(e) = check_write_headers(&Method::PATCH, &headers) { return err(e); }
+    match sqlx::query("UPDATE master_items SET approved=$1, active=$2, item_group=coalesce($3,item_group),
+        approved_by=CASE WHEN $1 THEN $4 END WHERE id=$5")
+        .bind(input.approved).bind(input.active).bind(input.item_group).bind(user.id).bind(id).execute(&state.pool).await {
+        Ok(result) if result.rows_affected()==1 => ok(json!({"id":id})),
+        Ok(_) => err(not_found()), Err(_) => err(accounting_database_error())
+    }
+}
+
 /// GET /admin/users
 pub async fn list_users(
     State(state): State<Arc<AppState>>,
@@ -3518,6 +3529,24 @@ fn document_labels(text: &str) -> String {
 #[cfg(test)]
 mod finding_tests {
     use super::*;
+    #[ignore = "requires disposable PostgreSQL"]
+    #[sqlx::test(migrations = "../../migrations")]
+    async fn synced_spare_is_unapproved(pool: PgPool) -> sqlx::Result<()> {
+        let spare = "QA-R63-BEARING 6206";
+        sqlx::query("INSERT INTO reference_data (kind,value) VALUES ('material',$1)")
+            .bind(spare).execute(&pool).await?;
+        assert!(!known_master_value(&pool, "material", spare).await.unwrap());
+        let approved: bool = sqlx::query_scalar("SELECT approved FROM master_items WHERE value=$1").bind(spare).fetch_one(&pool).await?;
+        assert!(!approved);
+        for (active, group, expected) in [(true,"stores",false),(true,"raw material",true),(false,"raw material",false)] {
+            sqlx::query("UPDATE master_items SET approved=true,active=$1,item_group=$2 WHERE value=$3")
+                .bind(active).bind(group).bind(spare).execute(&pool).await?;
+            assert_eq!(approved_master_values(&pool,"material").await.unwrap().iter().any(|v| v==spare),expected);
+            assert_eq!(known_master_value(&pool,"material",spare).await.unwrap(),expected);
+        }
+        Ok(())
+    }
+
     #[test]
     fn master_list_is_cleaned() {
         let raw = vec!["".into(), "\tSuction Couch Tube".into(), "  SS MESH 40".into(), "ss mesh 40".into(), "A\u{202E}B".into(), "Kraft  Waste".into()];

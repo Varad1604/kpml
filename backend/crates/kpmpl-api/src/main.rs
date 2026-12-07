@@ -427,6 +427,8 @@ pub(crate) fn api_routes() -> Router<Arc<AppState>> {
         .route("/reports/overview", get(handlers::get_overview))
         .route("/reports/receiving.csv", get(handlers::export_receiving_csv))
         // Admin (§5.6)
+        .route("/admin/master-items", get(handlers::list_master_items))
+        .route("/admin/master-items/{id}", patch(handlers::review_master_item))
         .route("/admin/users", get(handlers::list_users).post(handlers::create_user))
         .route("/admin/users/{id}", patch(handlers::update_user))
         .route("/admin/users/{id}/reset-password", post(handlers::admin_reset_password))

@@ -10,3 +10,12 @@ Both suites ran against the supplied workspace before application edits. Its Git
 | `npm.cmd run test` in `frontend` | 180 across 22 files | 0 | 0 |
 
 The ignored Rust test, `role_routes_test::audited_write_role_matrix`, requires a disposable PostgreSQL server.
+
+| ID | Root cause | Fix | Regression test | Files changed |
+|---|---|---|---|---|
+| F1 | The picker and validator trusted different sets of historical names. | Added an approval table, pending sync discovery, a shared approved list, and admin list and review endpoints. | synced_spare_is_unapproved (failed before, passed after on disposable PostgreSQL) | 20261207000001_master_items.sql, handlers.rs, main.rs, guards.rs, erp_automation.rs, role_routes_test.rs |
+
+## OPEN DECISIONS
+
+* RAW_MATERIAL_GROUPS defaults to raw material. Confirm the plant-specific DataMan group codes before expanding the allowlist.
+* Master approval uses the existing admin.users capability. Confirm who owns reviews.

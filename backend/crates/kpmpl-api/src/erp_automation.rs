@@ -835,7 +835,13 @@ impl ErpAutomation {
         let _item_code: String = field(row, "item_code")?;
         let item_name: String = field(row, "item_name")?;
 
-        // Upsert material into reference_data.
+        let group = opt_field(row, "subgroup_code").filter(|g| !g.trim().is_empty());
+        sqlx::query("INSERT INTO master_items(kind,value,source,item_group) VALUES ('material',$1,'dataman',$2)
+            ON CONFLICT(kind,normalized_value) DO UPDATE SET item_group=excluded.item_group
+            WHERE master_items.approved_by IS NULL AND excluded.item_group IS NOT NULL
+            AND master_items.item_group IS DISTINCT FROM excluded.item_group")
+            .bind(&item_name).bind(group).execute(&self.pool).await.map_err(|e| e.to_string())?;
+        // Preserve the legacy reference for reconciliation.
         let existing: Option<String> = sqlx::query_scalar(
             "SELECT value FROM reference_data WHERE kind = 'material' AND value = $1",
         )

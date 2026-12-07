@@ -41,6 +41,7 @@ pub fn route_actions(method: &Method, route: &str) -> Option<&'static [&'static 
         ("POST", "/receiving-visits/{id}/qc-inspections") => &["qc.measure"],
         ("POST", "/qc-inspections/{inspection_id}/decisions") => &["qc.decide"],
         ("POST", "/admin/users")
+        | ("PATCH", "/admin/master-items/{id}")
         | ("PATCH", "/admin/users/{id}")
         | ("POST", "/admin/users/{id}/reset-password") => &["admin.users"],
         ("POST", "/document-packages")

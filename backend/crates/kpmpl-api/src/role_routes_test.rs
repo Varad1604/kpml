@@ -277,6 +277,8 @@ async fn audited_write_role_matrix(pool: PgPool) -> Result<(), Box<dyn std::erro
     for (kind, value) in [("supplier", "Paper, \"North\""), ("material", "Recovered paper"), ("supplier", "Supplier"), ("material", "Material")] {
         sqlx::query("INSERT INTO reference_data (id, kind, value) VALUES ($1, $2, $3)")
             .bind(Uuid::now_v7()).bind(kind).bind(value).execute(&pool).await?;
+        sqlx::query("UPDATE master_items SET approved=true,item_group='raw material' WHERE kind=$1 AND value=$2")
+            .bind(kind).bind(value).execute(&pool).await?;
     }
     let file_id: Uuid = sqlx::query_scalar(
         "INSERT INTO document_files (package_id,category,name,size_bytes,mime_type,uploaded_by,scan_status,content)          VALUES ($1,'supplier_invoice','bill.pdf',8,'application/pdf','fixture','clean',$2) RETURNING id",
