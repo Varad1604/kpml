@@ -1,3 +1,4 @@
+import { historyLabel, historyDetail } from '../../lib/historyLabels';
 import { DataManPackageSources } from '../documents/DataManPackageSources';
 import { useMemo, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
@@ -160,7 +161,7 @@ export function HoReviewPage() {
       {returned && (
         <Alert tone="warning" className="mb-8">
           <span data-testid="ho-returned-note"><Bi l={L.returnedToHoNote} /></span>
-          {lastReturn?.detail && <span className="mt-1 block text-ink-soft">{lastReturn.detail}{lastReturn.actor ? ` — ${lastReturn.actor}` : ''}</span>}
+          {lastReturn?.detail && <span className="mt-1 block text-ink-soft">{historyDetail(lastReturn.detail)}{lastReturn.actor ? ` — ${historyLabel(lastReturn.actor)}` : ''}</span>}
         </Alert>
       )}
       <WriteError error={dlg ? null : w.error} onReload={reload} className="mb-8" />

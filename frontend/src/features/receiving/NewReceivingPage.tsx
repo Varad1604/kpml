@@ -1,3 +1,4 @@
+import { historyLabel } from '../../lib/historyLabels';
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
 import { SafeForm } from '../../components/ui/SafeForm';
 import { Link } from 'react-router-dom';
@@ -386,7 +387,7 @@ function SavedConfirmation({ visit, onAnother }: { visit: ReceivingVisit; onAnot
         </>}>
         <p className="flex flex-wrap items-center gap-3"><NumberPlate value={visit.vehicleNumber} /><span className="font-mono">{visit.officialGateEntryRef}</span></p>
         <p className="mt-2">{visit.supplierDisplayName} · {visit.materialDisplayName} · <span className="font-mono">{visit.grossWeight ? formatDecimal(visit.grossWeight.value) : '—'} kg</span></p>
-        <p className="mt-1 text-[15px] text-muted">{visit.createdBy} · <span className="font-mono">{formatDateTime(visit.createdAt)}</span></p>
+        <p className="mt-1 text-[15px] text-muted">{historyLabel(visit.createdBy)} · <span className="font-mono">{formatDateTime(visit.createdAt)}</span></p>
         {config.isDemo && <Note className="mt-2">Demo entry. Nothing was sent to DataMan.</Note>}
       </SuccessPanel>
     </div>

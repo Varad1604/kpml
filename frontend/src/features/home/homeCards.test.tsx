@@ -93,7 +93,10 @@ describe('History in words', () => {
     for (const code of ['back_to_draft', 'item_not_applicable', 'category=', 'outcome=', 'type=purchase_voucher']) expect(html, code).not.toContain(code);
   });
 
-  it('shows an action it does not know as stored', () => {
-    expect(renderToStaticMarkup(<Timeline events={[event('e1', 'something_new', 'Free text reason')]} />)).toContain('something_new');
+  it('humanises an unknown action in the visible history', () => {
+    const html = renderToStaticMarkup(<Timeline events={[event('e1', 'something_new', 'Free text reason')]} />);
+    const text = html.replace(/<[^>]*>/g, '');
+    expect(text).toContain('Something new');
+    expect(text).not.toContain('something_new');
   });
 });

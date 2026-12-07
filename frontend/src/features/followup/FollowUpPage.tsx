@@ -1,3 +1,4 @@
+import { historyDetail } from '../../lib/historyLabels';
 import { useEffect, useState, type ReactNode } from 'react';
 import { useParams, useSearchParams } from 'react-router-dom';
 import { CircleCheck, DoorOpen, Lock, Receipt, Scale } from 'lucide-react';
@@ -112,7 +113,7 @@ function JobTiles({ v, go }: { v: ReceivingVisit; go: (j: Job) => void }) {
               <StatusChip tone={t.tone} size="sm">{t.status}</StatusChip>
             </div>
             <h2 className="text-[19px] font-semibold text-ink">{t.title}</h2>
-            <p className="flex-1 text-[16px] text-ink-soft">{t.detail}</p>
+            <p className="flex-1 text-[16px] text-ink-soft">{typeof t.detail === 'string' ? historyDetail(t.detail) : t.detail}</p>
             {t.button ? <Button variant={t.tone === 'action' ? 'primary' : 'secondary'} disabled={t.disabled} onClick={() => go(t.job)}>{t.button}</Button>
               : <p className="flex items-center gap-2 text-[15px] text-muted"><Lock aria-hidden size={16} />Locked after exit</p>}
           </li>

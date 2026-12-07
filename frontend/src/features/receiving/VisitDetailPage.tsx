@@ -1,3 +1,4 @@
+import { historyLabel, historyDetail } from '../../lib/historyLabels';
 import { DataManNotice } from '../dataman/DataManBits';
 import { useLocation, useParams } from 'react-router-dom';
 import { useAuth } from '../../auth/AuthContext';
@@ -79,8 +80,8 @@ export function VisitDetailPage() {
               <ReadOnlyItem label="Challan No." value={v.challanRef ?? '—'} mono />
               <ReadOnlyItem label="PO No." value={v.poRef ?? '—'} mono />
               <ReadOnlyItem label="Arrival time" value={v.arrivedAt ? <span className="font-mono">{formatDateTime(v.arrivedAt)}</span> : 'Not recorded'} />
-              <ReadOnlyItem label="Entered by" value={<>{v.createdBy} · <span className="font-mono text-[15px]">{formatDateTime(v.createdAt)}</span></>} />
-              {v.notes && <ReadOnlyItem label="Remarks" value={v.notes} />}
+              <ReadOnlyItem label="Entered by" value={<>{historyLabel(v.createdBy)} · <span className="font-mono text-[15px]">{formatDateTime(v.createdAt)}</span></>} />
+              {v.notes && <ReadOnlyItem label="Remarks" value={historyDetail(v.notes)} />}
             </dl>
           </Section>
 

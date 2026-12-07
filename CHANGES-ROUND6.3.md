@@ -17,6 +17,8 @@ The ignored Rust test, `role_routes_test::audited_write_role_matrix`, requires a
 
 | F2 | Browser-controlled datalists, an unconditional material default and step-specific Cancel. | Searchable comboboxes open on focus, normalize whitespace, and use approved options. Cancel appears on every step. | NewReceivingPage.test.tsx covers the default and all four steps with 610 suppliers. | NewReceivingPage.tsx, NewReceivingPage.test.tsx, package.json, package-lock.json |
 
+| F3 | Timeline and gate screens rendered internal event fields directly. | Shared history labels, readable unknown actions and filtered detail identifiers. Baseline assertion updated, raw code to humanised label (approved, intended behaviour change). | Timeline.test.tsx, homeCards.test.tsx. Vitest 183 passed. Rust 44 passed plus the disposable database regression. | historyLabels.ts, Timeline.tsx, VisitDetailPage.tsx, NewReceivingPage.tsx, HoPages.tsx, FollowUpPage.tsx, both tests |
+
 ## OPEN DECISIONS
 
 * RAW_MATERIAL_GROUPS defaults to raw material. Confirm the plant-specific DataMan group codes before expanding the allowlist.
