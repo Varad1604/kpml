@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Ban, CircleCheck, CircleMinus, RotateCcw, type LucideIcon } from 'lucide-react';
+import { useAuth } from '../../auth/AuthContext';
 import { api } from '../../api';
 import { useWrite } from '../../hooks/useWrite';
 import type { QcDecisionOutcome, QcInspection, ReceivingVisit } from '../../domain/types';
@@ -25,6 +26,7 @@ const decisionOutcomes: { key: QcDecisionOutcome; label: string; icon: LucideIco
 ];
 
 export function QcDecisionCard({ visit, inspection, onDecided, onReload }: { visit: ReceivingVisit; inspection: QcInspection | null; onDecided: (outcome: QcDecisionOutcome) => void; onReload: () => void }) {
+  const plantHead = useAuth().user?.roles.includes("plant_head");
   const [step, setStep] = useState(0);
   const [pick, setPick] = useState<QcDecisionOutcome | null>(null);
   const [reason, setReason] = useState('');
@@ -35,6 +37,7 @@ export function QcDecisionCard({ visit, inspection, onDecided, onReload }: { vis
   const submitted = inspection?.revisions.filter((item) => item.state === 'submitted').at(-1);
   const limits = useQcLimits();
   const anyAbove = !!submitted?.measurements.some((m) => isAboveLimit(m.code, m.value, limits));
+  const needsReason = meta?.reasonRequired || (anyAbove && pick === 'accepted');
   // Zero typing: DataMan's lab approval suggests the decision and the reason lines are built
   // from the DataMan lab test, so the reviewer only taps.
   const dm = prefillOf(visit);
@@ -47,7 +50,7 @@ export function QcDecisionCard({ visit, inspection, onDecided, onReload }: { vis
 
   function next() {
     if (step === 1) {
-      if (meta?.reasonRequired && !reason.trim()) { setErr('Enter the reason for this decision.'); return; }
+      if (needsReason && (reason.trim().length < 10 || reason.trim().length > 500)) { setErr('Enter a reason of 10 to 500 characters.'); return; }
       setStep(2);
     }
   }
@@ -78,9 +81,9 @@ export function QcDecisionCard({ visit, inspection, onDecided, onReload }: { vis
               ),
             };
           })} />}
-          {anyAbove && <p className="mb-3 text-[15px] text-problem">A reading is above the limit. Plain Accept is not allowed: accept with a deduction (give the reason) or reject.</p>}
+          {anyAbove && <p className="mb-3 text-[15px] text-problem">A reading is above the limit. Only the Plant Head can accept this load, with a reason.</p>}
           <div className="grid gap-3 sm:grid-cols-2">
-            {decisionOutcomes.filter((o) => !(anyAbove && o.key === 'accepted')).map((o) => {
+            {decisionOutcomes.filter((o) => !(anyAbove && !plantHead && o.key.startsWith('accepted'))).map((o) => {
               const Icon = o.icon;
               return (
                 <button key={o.key} type="button" onClick={() => { setPick(o.key); setReason(defaultReason(o.key)); setErr(undefined); w.setError(null); setStep(1); }}
@@ -102,10 +105,10 @@ export function QcDecisionCard({ visit, inspection, onDecided, onReload }: { vis
           {step === 1 ? (
             <StepPanel title={meta.label} hint={meta.help}>
               {reason && <FromDataMan>{pick === 'accepted' ? 'Remark' : 'Reason'} filled from DataMan. Tap another line below to change it.</FromDataMan>}
-              <QuickReasons options={[...lines, ...(pick === 'returned' ? ['Sample not representative; take a second sample.', 'Readings look wrong; check the DataMan lab test.'] : pick === 'rejected' ? ['Load does not meet the material specification.'] : pick === 'accepted' ? ['Readings within limits.'] : ['Deduction as per mill policy for the readings above.'])]} onPick={(t) => { setReason(t); setErr(undefined); }} />
-              <TextAreaField label={pick === 'accepted' ? 'Remarks' : 'Reason'} required={meta.reasonRequired} rows={3} maxLength={1000} autoFocus
+              <QuickReasons options={[...lines, ...(pick === 'returned' ? ['Sample not representative; take a second sample.', 'Readings look wrong; check the DataMan lab test.'] : pick === 'rejected' ? ['Load does not meet the material specification.'] : pick === 'accepted' ? (anyAbove ? [] : ['Readings within limits.']) : ['Deduction as per mill policy for the readings above.'])]} onPick={(t) => { setReason(t); setErr(undefined); }} />
+              <TextAreaField label={pick === 'accepted' ? 'Remarks' : 'Reason'} required={needsReason} rows={3} maxLength={1000} autoFocus
                 value={reason} onChange={(e) => { setReason(e.target.value); setErr(undefined); }} error={err}
-                hint={meta.reasonRequired ? undefined : 'Optional.'} />
+                hint={needsReason ? '10 to 500 characters.' : 'Optional.'} />
             </StepPanel>
           ) : (
             <StepPanel title="Check and confirm">

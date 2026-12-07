@@ -40,6 +40,8 @@ export function QcInspectionPage() {
 }
 
 type Notice = 'draft' | 'submitted' | `decided:${QcDecisionOutcome}` | null;
+import { useQcLimits, isAboveLimit } from './qcLimits';
+
 interface FormVals { moisture: string; impurity: string; remarks: string; revisionReason: string }
 
 function InspectionForm({ visit, inspection, onSaved, notice, setNotice }: {
@@ -84,6 +86,7 @@ function InspectionForm({ visit, inspection, onSaved, notice, setNotice }: {
     if (v && vals[code] === v) return { readOnly: true, badge: DM_BADGE };
     return dmLive && !manual ? { readOnly: true, badge: DM_BADGE, placeholder: 'Waiting for DataMan…' } : {};
   };
+  const limits = useQcLimits();
   const [vals, setVals] = useState<FormVals>(initial);
   const [errors, setErrors] = useState<Partial<Record<keyof FormVals, string>>>({});
   const [busy, setBusy] = useState<'draft' | 'submit' | null>(null);
@@ -111,6 +114,8 @@ function InspectionForm({ visit, inspection, onSaved, notice, setNotice }: {
       const r = parseDecimalInput(raw, { maxDecimals: 2, label: `${code} reading`, max: 100 });
       if (!r.ok) e[code] = r.message; else out.push({ code, value: r.value, unit: 'percent' });
     }
+    if (intent === 'submit' && out.some(m => isAboveLimit(m.code, m.value, limits)) &&
+        (vals.remarks.trim().length < 10 || vals.remarks.trim().length > 500)) e.remarks = 'Enter remarks of 10 to 500 characters for an above-limit reading.';
     if (intent === 'submit' && isResubmission && !vals.revisionReason.trim()) e.revisionReason = 'Explain what changed in this revision.';
     if (intent === 'draft' && out.length === 0 && !vals.remarks.trim() && !Object.keys(e).length) e.moisture = 'Enter at least one reading or a remark to save a draft.';
     setErrors(e);

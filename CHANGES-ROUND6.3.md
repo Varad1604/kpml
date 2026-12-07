@@ -19,6 +19,8 @@ The ignored Rust test, `role_routes_test::audited_write_role_matrix`, requires a
 
 | F3 | Timeline and gate screens rendered internal event fields directly. | Shared history labels, readable unknown actions and filtered detail identifiers. Baseline assertion updated, raw code to humanised label (approved, intended behaviour change). | Timeline.test.tsx, homeCards.test.tsx. Vitest 183 passed. Rust 44 passed plus the disposable database regression. | historyLabels.ts, Timeline.tsx, VisitDetailPage.tsx, NewReceivingPage.tsx, HoPages.tsx, FollowUpPage.tsx, both tests |
 
+| F4 | The deployed roles lacked the required QC grants and shared above-limit rules. | Added QC Manager and Plant Head roles, explicit approval and remarks rules and missing-only provisioning. | qc_roles_against_each_outcome and audited_write_role_matrix on disposable PostgreSQL port 55563. Rust 45 plus two database tests passed, Vitest 183 passed. | Provision-Users.sql, handlers.rs, role_routes_test.rs, role-matrix.json, permissions.ts, types.ts, backTarget.ts, homeCards.ts, QcInspectionPage.tsx, QcDecision.tsx |
+
 ## OPEN DECISIONS
 
 * RAW_MATERIAL_GROUPS defaults to raw material. Confirm the plant-specific DataMan group codes before expanding the allowlist.

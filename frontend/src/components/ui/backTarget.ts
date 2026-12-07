@@ -11,7 +11,7 @@ export function roleListPath(user: User | null): string {
   if (roles.includes('accountant')) return '/accounting';
   if (roles.includes('ho')) return '/head-office';
   if (roles.includes('gate_doc') || roles.includes('gate_doc_authority')) return '/documents';
-  if (roles.includes('qc_reviewer')) return '/qc?tab=submitted';
+  if (roles.some(r => ['qc_reviewer','qc_manager','plant_head'].includes(r))) return '/qc?tab=submitted';
   if (roles.includes('qc')) return '/qc';
   // F-24 (v0.8.5): the Gate operator and the administrator get their own list pages too.
   if (roles.includes('gate')) return '/gate';

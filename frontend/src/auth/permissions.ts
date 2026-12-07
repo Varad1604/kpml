@@ -45,8 +45,8 @@ const UI_CAPABILITIES: readonly Capability[] = [
 export const roleMatrix = matrixJson as { version: string; roles: Record<RoleCode, string[]> };
 const grants = Object.fromEntries(Object.entries(roleMatrix.roles).map(([role, caps]) => [role, caps.filter((cap): cap is Capability => (UI_CAPABILITIES as readonly string[]).includes(cap))])) as Record<RoleCode, Capability[]>;
 
-export const ALL_ROLES: RoleCode[] = ['gate', 'gate_doc', 'gate_doc_authority', 'qc', 'qc_reviewer', 'ho', 'accountant', 'head_accountant', 'admin']
-  .filter((role) => !config.isMock || role !== 'qc_reviewer') as RoleCode[];
+export const ALL_ROLES: RoleCode[] = ['gate', 'gate_doc', 'gate_doc_authority', 'qc', 'qc_reviewer', 'qc_manager', 'plant_head', 'ho', 'accountant', 'head_accountant', 'admin']
+  .filter((role) => !config.isMock || !['qc_reviewer','qc_manager','plant_head'].includes(role)) as RoleCode[];
 
 export function capsFor(role: RoleCode): Capability[] {
   if (config.isMock && role === 'qc') return [...grants.qc, 'qc.decide'];
@@ -65,6 +65,8 @@ export const roleLabels: Record<RoleCode, BiLabel> = {
   gate: { en: 'Gate Operator', mr: 'गेट ऑपरेटर' },
   gate_doc: { en: 'Document Operator', mr: 'डॉक्युमेंट ऑपरेटर' },
   gate_doc_authority: { en: 'Gate Operator + Document Authority', mr: 'गेट ऑपरेटर + डॉक्युमेंट अथॉरिटी' },
+  qc_manager: { en: "QC Manager", mr: "गुणवत्ता व्यवस्थापक" },
+  plant_head: { en: "Plant Head", mr: "प्रकल्प प्रमुख" },
   qc_reviewer: { en: 'QC Reviewer / Manager', mr: 'गुणवत्ता परीक्षक / व्यवस्थापक' },
   qc: { en: 'QC Operator', mr: 'क्यूसी ऑपरेटर' },
   ho: { en: 'Head Office Accounts', mr: 'मुख्य कार्यालय लेखा' },

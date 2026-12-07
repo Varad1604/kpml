@@ -2311,6 +2311,10 @@ pub async fn submit_qc(
     if revision_reason.is_some_and(|reason| reason.chars().count() > 500) {
         return err(accounting_field_error("revisionReason", "Use 500 characters or fewer."));
     }
+    if input.intent == "submit" && !QcLimits::from_env().above_limit(&input.measurements).is_empty()
+        && clean_text(input.remarks.as_deref().unwrap_or(""), 10, 500, false).is_err() {
+        return err(accounting_field_error("remarks", "Enter remarks of 10 to 500 characters for an above-limit reading."));
+    }
     if input.remarks.as_ref().is_some_and(|remarks| remarks.chars().count() > 1000) {
         return err(accounting_field_error("remarks", "Use 1,000 characters or fewer."));
     }
@@ -2529,15 +2533,15 @@ pub async fn review_qc(
         Ok(actor_id) => actor_id,
         Err(_) => return err(accounting_database_error()),
     };
-    let submitted: (i32, Option<Uuid>, String) = match sqlx::query_as(
-        "SELECT revision, recorded_by_user_id, recorded_by FROM qc_revisions
+    let submitted: (i32, Option<Uuid>, String, String) = match sqlx::query_as(
+        "SELECT revision, recorded_by_user_id, recorded_by, measurements_json::text FROM qc_revisions
          WHERE inspection_id = $1 AND state = 'submitted' ORDER BY revision DESC LIMIT 1",
     ).bind(inspection_id_uuid).fetch_optional(&mut *tx).await {
         Ok(Some(submitted)) => submitted,
         Ok(None) => return err(gate_rule("No submitted QC revision is available to review.")),
         Err(_) => return err(accounting_database_error()),
     };
-    let (for_revision, recorded_by_user, recorded_by_name) = submitted;
+    let (for_revision, recorded_by_user, recorded_by_name, readings_json) = submitted;
 
     let self_review = match recorded_by_user {
         Some(submitter) => submitter == actor_id,
@@ -2548,24 +2552,14 @@ pub async fn review_qc(
         return err(forbidden());
     }
 
-    // V-2 / U7: a reading above the limit can't be plainly accepted. Accept
-    // with a deduction (reason required) or reject. Limits: QcLimits.
-    if new_status == "accepted" {
-        let measurements_json: Option<String> = sqlx::query_scalar(
-            "SELECT measurements_json::text FROM qc_revisions WHERE inspection_id = $1 AND revision = $2",
-        ).bind(inspection_id_uuid).bind(for_revision).fetch_optional(&mut *tx).await.ok().flatten();
-        let readings: Vec<Measurement> = measurements_json
-            .and_then(|j| serde_json::from_str::<serde_json::Value>(&j).ok())
-            .map(|v| match v { serde_json::Value::String(inner) => serde_json::from_str(&inner).unwrap_or_default(), other => serde_json::from_value(other).unwrap_or_default() })
-            .unwrap_or_default();
-        let above = QcLimits::from_env().above_limit(&readings);
-        if !above.is_empty() {
-            return err(ApiError::new(
-                "QC_ABOVE_LIMIT",
-                &format!("{} above the limit. Choose Accept with deduction (with a reason) or Reject.", above.join(" and ")),
-                422,
-            ));
-        }
+    if new_status.starts_with("accepted") {
+        let decoded = serde_json::from_str::<serde_json::Value>(&readings_json).and_then(|value| match value {
+            serde_json::Value::String(inner) => serde_json::from_str::<Vec<Measurement>>(&inner),
+            other => serde_json::from_value(other),
+        });
+        let readings = match decoded { Ok(r) => r, Err(_) => return err(accounting_database_error()) };
+        let above = !QcLimits::from_env().above_limit(&readings).is_empty();
+        if let Err(error) = check_qc_acceptance(&user, above, reason_ok) { return err(error); }
     }
 
     // Insert review inside the transaction
@@ -3551,6 +3545,21 @@ mod finding_tests {
     fn master_list_is_cleaned() {
         let raw = vec!["".into(), "\tSuction Couch Tube".into(), "  SS MESH 40".into(), "ss mesh 40".into(), "A\u{202E}B".into(), "Kraft  Waste".into()];
         assert_eq!(clean_master_list(raw), vec!["Kraft Waste", "SS MESH 40", "Suction Couch Tube"]);
+    }
+    #[test]
+    fn qc_roles_against_each_outcome() {
+        for role in ROLE_MATRIX.as_ref().unwrap().roles.keys() {
+            let user = User { id: "QA-R63-user".into(), username: "QA-R63-user".into(), display_name: "QA-R63-user".into(),
+                roles_json: json!([role]).to_string(), active: true, synthetic: true, must_change_password: None };
+            for outcome in ["accepted", "accepted_with_deduction", "returned", "rejected"] {
+                for above in [false,true] {
+                    let allowed = authorize(&user,"qc.decide").is_ok() && (!outcome.starts_with("accepted") || check_qc_acceptance(&user,above,true).is_ok());
+                    let expected = role == "plant_head" || (matches!(role.as_str(),"qc_manager"|"qc_reviewer") && (!above || !outcome.starts_with("accepted")));
+                    assert_eq!(allowed, expected, "{role} {outcome} {above}");
+                }
+            }
+            assert!(check_qc_acceptance(&user,true,false).is_err());
+        }
     }
     #[test]
     fn history_hides_user_ids() {
@@ -5457,6 +5466,14 @@ pub async fn health(State(state): State<Arc<AppState>>) -> Response {
 pub struct QcLimits {
     pub moisture_max: f64,
     pub impurity_max: f64,
+}
+
+fn check_qc_acceptance(user: &User, above: bool, reason_ok: bool) -> Result<(), ApiError> {
+    if above {
+        if !user.roles().iter().any(|role| role == "plant_head") { return Err(forbidden()); }
+        if !reason_ok { return Err(accounting_field_error("reason", "Enter a reason of 10 to 500 characters for above-limit acceptance.")); }
+    }
+    Ok(())
 }
 
 impl QcLimits {

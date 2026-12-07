@@ -82,6 +82,30 @@
       "erp.visit.lab",
       "auth.self"
     ],
+    "qc_manager": [
+      "receiving.view",
+      "qc.queue.view",
+      "qc.decide",
+      "overview.view",
+      "qc.review_queue",
+      "erp.gate.visit",
+      "erp.gate.prefill",
+      "erp.visit.sources",
+      "erp.visit.lab",
+      "auth.self"
+    ],
+    "plant_head": [
+      "receiving.view",
+      "qc.queue.view",
+      "qc.decide",
+      "overview.view",
+      "qc.review_queue",
+      "erp.gate.visit",
+      "erp.gate.prefill",
+      "erp.visit.sources",
+      "erp.visit.lab",
+      "auth.self"
+    ],
     "ho": [
       "receiving.view",
       "overview.view",

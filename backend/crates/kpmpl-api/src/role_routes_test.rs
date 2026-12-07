@@ -196,7 +196,7 @@ async fn audited_write_role_matrix(pool: PgPool) -> Result<(), Box<dyn std::erro
             package: false,
             initial_status: None,
             allowed: &["qc"],
-            body: json!({"intent":"submit","measurements":[
+            body: json!({"intent":"submit","remarks":"QA-R63-wet sample observed","measurements":[
                 {"code":"moisture","value":"8.50","unit":"percent"},
                 {"code":"impurity","value":"2","unit":"percent"}]}),
         },
@@ -862,6 +862,11 @@ async fn audited_write_role_matrix(pool: PgPool) -> Result<(), Box<dyn std::erro
                 .bind(id).execute(&pool).await?;
             let path = format!("/api/v1/receiving-visits/{id}/qc-inspections");
             let key = Uuid::now_v7().to_string();
+            server.post(&path).add_header("cookie", &cookie)
+                .add_header("x-requested-with","kpmpl-web").add_header("idempotency-key",Uuid::now_v7().to_string())
+                .add_header("if-match","1")
+                .json(&json!({"intent":"submit","measurements":[{"code":"moisture","value":"8.5","unit":"percent"},{"code":"impurity","value":"2","unit":"percent"}]}))
+                .await.assert_status(StatusCode::UNPROCESSABLE_ENTITY);
             let submit = || {
                 server
                     .post(&path)
@@ -869,7 +874,7 @@ async fn audited_write_role_matrix(pool: PgPool) -> Result<(), Box<dyn std::erro
                     .add_header("x-requested-with", "kpmpl-web")
                     .add_header("idempotency-key", &key)
                     .add_header("if-match", "1")
-                    .json(&json!({"intent":"submit","measurements":[
+                    .json(&json!({"intent":"submit","remarks":"QA-R63-wet sample observed","measurements":[
                         {"code":"moisture","value":"8.5","unit":"percent"},
                         {"code":"impurity","value":"2","unit":"percent"}
                     ]}))
@@ -914,6 +919,7 @@ async fn audited_write_role_matrix(pool: PgPool) -> Result<(), Box<dyn std::erro
             assert_eq!(drafts, 1);
             form["intent"] = json!("submit");
             save(Some("4"), &form).await.assert_status(StatusCode::UNPROCESSABLE_ENTITY);
+            form["remarks"] = json!("QA-R63-wet sample observed");
             form["revisionReason"] = json!("Second sample verified");
             save(Some("4"), &form).await.assert_status_ok();
         }

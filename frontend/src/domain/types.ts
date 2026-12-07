@@ -12,7 +12,7 @@
 export type Iso8601 = string;
 export type DecimalString = string;
 
-export type RoleCode = 'gate' | 'gate_doc' | 'gate_doc_authority' | 'qc' | 'qc_reviewer' | 'ho' | 'accountant' | 'head_accountant' | 'admin';
+export type RoleCode = 'gate' | 'gate_doc' | 'gate_doc_authority' | 'qc' | 'qc_reviewer' | 'qc_manager' | 'plant_head' | 'ho' | 'accountant' | 'head_accountant' | 'admin';
 
 export interface User {
   id: string;

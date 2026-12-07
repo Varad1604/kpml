@@ -21,6 +21,16 @@ export interface HomeCard {
 export const waiting = (n: number) => `${n} waiting`;
 
 /** 2–4 large job cards per role; secondary links stay small. */
+const reviewerCards: { main: HomeCard[]; more: HomeCard[] } = {
+    main: [
+      { id: 'qcd', title: 'QC decisions to make', desc: 'Review the readings submitted for this truck.', to: '/qc?tab=submitted', icon: ClipboardCheck, count: 'qcDecide', countText: waiting },
+    ],
+    more: [
+      { id: 'reg', title: 'All trucks', desc: '', to: '/receiving', icon: ListChecks },
+      { id: 'ov', title: 'Overview', desc: '', to: '/overview', icon: BarChart3 },
+    ],
+  };
+
 const cardsByRole: Record<RoleCode, { main: HomeCard[]; more: HomeCard[] }> = {
   gate: {
     main: [
@@ -63,15 +73,9 @@ const cardsByRole: Record<RoleCode, { main: HomeCard[]; more: HomeCard[] }> = {
       { id: 'ov', title: 'Overview', desc: '', to: '/overview', icon: BarChart3 },
     ],
   },
-  qc_reviewer: {
-    main: [
-      { id: 'qcd', title: 'QC decisions to make', desc: 'Review the readings submitted for this truck.', to: '/qc?tab=submitted', icon: ClipboardCheck, count: 'qcDecide', countText: waiting },
-    ],
-    more: [
-      { id: 'reg', title: 'All trucks', desc: '', to: '/receiving', icon: ListChecks },
-      { id: 'ov', title: 'Overview', desc: '', to: '/overview', icon: BarChart3 },
-    ],
-  },
+  qc_reviewer: reviewerCards,
+  qc_manager: reviewerCards,
+  plant_head: reviewerCards,
   gate_doc: {
     main: [
       { id: 'dprep', title: 'Documents to prepare', desc: 'Attach the papers for each supplier invoice.', to: '/documents', icon: FileText, count: 'docsPrep', countText: waiting },
