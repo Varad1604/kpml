@@ -14,7 +14,7 @@ import { isGrnBeforeQc, GRN_BEFORE_QC_LABEL } from '../../domain/grnBeforeQc';
 export function NumberPlate({ value, className }: { value: string; className?: string }) {
   // U9: a very long value is cut with an ellipsis instead of pushing the card off-screen.
   // Round 6.2: .plate is a flex box, so the ellipsis sits on an inner span with a width cap.
-  return <span className={cn('plate max-w-full min-w-0 text-[17px]', className)} title={value}>{' '}<span className="min-w-0 max-w-[16rem] truncate">{value}</span></span>;
+  return <span className={cn('plate max-w-full min-w-0 text-[17px]', className)} title={value}>{' '}<span className="min-w-0 max-w-[16rem] truncate">{value.trim() ? value : 'Not recorded'}</span></span>;
 }
 
 export type { Actor, TruckStage } from './truckStage';
@@ -34,6 +34,7 @@ export function TruckCard({ v, to, actors, chip, action, extra }: {
   extra?: ReactNode;
 }) {
   const tone = chip?.tone ?? truckTone(v, actors);
+  const gateEntry = v.officialGateEntryRef.trim() ? v.officialGateEntryRef : 'Not recorded';
   const label = chip?.label ?? stageLabel[truckStage(v).stage];
   const body = (
     <div className={cn('grid gap-x-6 gap-y-2 rounded-xl border border-rule border-l-[6px] bg-surface p-4 shadow-sm transition-colors',
@@ -41,7 +42,7 @@ export function TruckCard({ v, to, actors, chip, action, extra }: {
       to && 'group-hover:border-brand-600 group-hover:shadow-md')}>
       <div className="flex min-w-0 flex-col gap-1.5">
         <NumberPlate value={v.vehicleNumber} className="self-start" />
-        {' '}<span className="truncate font-mono text-[15px] text-muted">{v.officialGateEntryRef}</span>
+        {' '}<span className="truncate font-mono text-[15px] text-muted">{gateEntry}</span>
       </div>
       <div className="min-w-0 text-[16px]">
         <p className="truncate font-semibold text-ink" title={v.supplierDisplayName}>{v.supplierDisplayName}</p>
@@ -61,7 +62,7 @@ export function TruckCard({ v, to, actors, chip, action, extra }: {
     </div>
   );
   if (!to) return body;
-  return <Link to={to} className="group block rounded-xl focus-visible:outline-3 focus-visible:outline-offset-2" aria-label={`${v.officialGateEntryRef} ${v.vehicleNumber}`}>{body}</Link>;
+  return <Link to={to} className="group block rounded-xl focus-visible:outline-3 focus-visible:outline-offset-2" aria-label={`${gateEntry} ${v.vehicleNumber.trim() ? v.vehicleNumber : 'Not recorded'}`}>{body}</Link>;
 }
 
 export function TruckCardList({ children }: { children: ReactNode }) {

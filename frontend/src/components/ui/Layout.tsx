@@ -130,7 +130,7 @@ export function TodoList({ items, empty = 'Nothing waiting on you.' }: { items: 
     <ul className="border-t border-rule">
       {items.map((i) => (
         <li key={i.key} className="grid min-h-11 grid-cols-[40px_minmax(0,1fr)_auto] items-baseline gap-x-3 border-b border-rule py-2.5 sm:grid-cols-[56px_minmax(0,1fr)_auto]">
-          <span className="font-mono text-[15px] font-medium text-signal">{i.count ?? 1}</span>
+          <span className="font-mono text-[15px] font-medium text-signal">{(i.count ?? 1).toLocaleString('en-IN')}</span>
           <span className="text-[16px] text-ink">{i.text}</span>
           {i.to ? <ViewLink to={i.to} label={i.linkLabel} /> : <span />}
         </li>
@@ -141,7 +141,7 @@ export function TodoList({ items, empty = 'Nothing waiting on you.' }: { items: 
 
 /** A count inside a summary sentence: mono, underlined link to the filtered list. */
 export function CountLink({ n, to, signal, children }: { n: number | string; to?: string; signal?: boolean; children: ReactNode }) {
-  const num = <span className={cn('font-mono font-medium', signal && Number(n) > 0 && 'text-signal')}>{n}</span>;
+  const num = <span className={cn('font-mono font-medium', signal && Number(n) > 0 && 'text-signal')}>{typeof n === 'number' ? n.toLocaleString('en-IN') : n}</span>;
   if (!to) return <span>{num} {children}</span>;
   return (
     <Link to={to} className="underline decoration-field decoration-1 underline-offset-[5px] hover:decoration-ink">

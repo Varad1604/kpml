@@ -35,6 +35,8 @@ The ignored Rust test, `role_routes_test::audited_write_role_matrix`, requires a
 
 | F11 | Health had no completed DataMan cycle result. | Record the outcome and completion time in PostgreSQL while holding the sync lock. Health returns dataman and lastSyncAt. Before the first cycle these are down and null. | audited_write_role_matrix checks the initial state, all three statuses and the timestamp. | erp_automation.rs, handlers.rs, role_routes_test.rs, 20261207000002_sync_cycle_health.sql |
 
+| F12 | Cards showed blank identifiers, large badges lacked separators and old timestamps stayed relative. | Show Not recorded for blank identifiers, group counts and use the date for ages over 365 days. Verify literal display and existing CSV formula escaping. | displayFormatting.test.tsx | format.ts, Tabs.tsx, Layout.tsx, TruckCard.tsx, displayFormatting.test.tsx |
+
 ## OPEN DECISIONS
 
 * OVERVIEW_ROLES accepts a comma-separated role list. Overview access default changed for qc and gate_doc to 403, pending KPMPL confirmation.

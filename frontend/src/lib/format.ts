@@ -11,6 +11,8 @@ const d = new Intl.DateTimeFormat('en-IN', { timeZone: config.displayTimeZone, d
 export const formatDateTime = (iso: string | null | undefined) => (iso ? `${dt.format(new Date(iso))} IST` : '—');
 export const formatTime = (iso: string) => t.format(new Date(iso));
 export const formatDate = (iso: string) => d.format(new Date(iso));
+const countFormat = new Intl.NumberFormat('en-IN');
+export const formatCount = (value: number) => countFormat.format(value);
 
 export function isToday(iso: string): boolean {
   return d.format(new Date(iso)) === d.format(new Date());
@@ -20,6 +22,7 @@ export function isToday(iso: string): boolean {
 export function relativeAge(iso: string): string {
   const ms = new Date(iso).getTime();
   if (Number.isNaN(ms)) return '—';
+  if (Date.now() - ms > 365 * 86400000) return formatDate(iso);
   const diff = Math.round((Date.now() - ms) / 60000);
   if (diff < -5) return `future time (${formatDateTime(iso)})`;
   const mins = Math.max(0, diff);

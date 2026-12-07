@@ -1,4 +1,5 @@
 import { cn } from './cn';
+import { formatCount } from '../../lib/format';
 
 /** Text filters with counts in mono: "All 12   Waiting 3". Active one is ink, underlined. */
 export function Tabs<K extends string>({ items, active, onSelect, label, className }: {
@@ -16,7 +17,7 @@ export function Tabs<K extends string>({ items, active, onSelect, label, classNa
             {t.count !== undefined && (
               <>
                 <span className="sr-only"> </span>
-                <span className={cn('font-mono text-[15px]', on ? 'text-ink' : 'text-muted')}>{t.count ?? '…'}</span>
+                <span className={cn('font-mono text-[15px]', on ? 'text-ink' : 'text-muted')}>{t.count == null ? '…' : formatCount(t.count)}</span>
               </>
             )}
           </button>
