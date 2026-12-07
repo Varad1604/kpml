@@ -24,6 +24,7 @@ use uuid::Uuid;
 #[derive(Clone)]
 pub struct AppState {
     pub pool: PgPool,
+    pub overview_roles: Vec<String>,
     #[allow(dead_code)]
     pub dataman_url: Option<String>,
     #[allow(dead_code)]
@@ -412,6 +413,31 @@ struct RoleMatrix {
 }
 
 
+pub(crate) fn overview_roles(setting: Option<&str>) -> Vec<String> {
+    match setting {
+        Some(list) => list.split(',').map(str::trim).filter(|r| !r.is_empty()).map(String::from).collect(),
+        None => ROLE_MATRIX.as_ref().into_iter().flat_map(|m| &m.roles)
+            .filter(|(_, grants)| grants.iter().any(|g| g == "overview.view"))
+            .map(|(role, _)| role.clone()).collect(),
+    }
+}
+
+fn overview_allowed(user: &User, state: &AppState) -> bool {
+    user.active && user.roles().iter().any(|r| state.overview_roles.contains(r))
+}
+
+#[derive(Serialize)]
+struct SessionInfo {
+    #[serde(rename = "overviewAllowed")]
+    overview_allowed: bool,
+    #[serde(flatten)]
+    user: User,
+}
+
+fn session_info(user: User, state: &AppState) -> SessionInfo {
+    SessionInfo { overview_allowed: overview_allowed(&user, state), user }
+}
+
 /// Username of the break-glass admin (KPMPL_BREAKGLASS_USER), if configured.
 pub(crate) fn breakglass_username() -> Option<String> {
     std::env::var("KPMPL_BREAKGLASS_USER")
@@ -651,7 +677,7 @@ pub async fn login(
         must_change_password: must_change,
     };
 
-    let mut response = ok(user).into_response();
+    let mut response = ok(session_info(user, &state)).into_response();
     if let Ok(cv) = header::HeaderValue::from_str(&auth::cookie_value(&token, &headers)) {
         response.headers_mut().insert(header::SET_COOKIE, cv);
     }
@@ -694,9 +720,9 @@ pub async fn me(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Response {
-    match current_user(State(state), headers).await {
+    match current_user(State(state.clone()), headers).await {
         Some(user) => match authorize(&user, "auth.self") {
-            Ok(()) => ok(user),
+            Ok(()) => ok(session_info(user, &state)),
             Err(error) => err(error),
         },
         None => err(unauthenticated()),
@@ -2634,8 +2660,11 @@ pub async fn get_overview(
         Ok(user) => user,
         Err(response) => return response,
     };
-    if let Err(error) = authorize(&user, "overview.view") {
-        return err(error);
+    if user.must_change_password == Some(true) {
+        return err(ApiError::new("PASSWORD_CHANGE_REQUIRED", "Change your temporary password before continuing.", 403));
+    }
+    if !overview_allowed(&user, &state) {
+        return err(forbidden());
     }
 
     let total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM receiving_visits").fetch_one(&state.pool).await.unwrap_or(0);

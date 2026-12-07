@@ -23,7 +23,6 @@
     ],
     "gate_doc": [
       "receiving.view",
-      "overview.view",
       "docs.prepare",
       "erp.reminder",
       "docs.read",
@@ -59,7 +58,6 @@
       "receiving.view",
       "qc.queue.view",
       "qc.measure",
-      "overview.view",
       "receiving.read",
       "qc.queue",
       "qc.submit",

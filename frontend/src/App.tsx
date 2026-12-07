@@ -25,7 +25,7 @@ import { NotFound } from './features/placeholders/NotFound';
  * Hash routing keeps the prototype hostable as static files without server rewrites.
  * Switch to createBrowserRouter when deployed behind a server that rewrites to index.html.
  */
-const router = createHashRouter([
+export const routes = [
   { path: '/login', element: <LoginPage /> },
   {
     element: <RequireAuth />,
@@ -44,6 +44,7 @@ const router = createHashRouter([
         { path: 'qc', element: <RequireCap cap={['qc.measure', 'qc.decide']}><QcQueuePage /></RequireCap> },
         { path: 'qc/inspect/:visitId', element: <RequireCap cap={['qc.measure', 'qc.decide']}><QcInspectionPage /></RequireCap> },
         { path: 'overview', element: <RequireCap cap="overview.view"><OverviewPage /></RequireCap> },
+        { path: 'reports/overview', element: <RequireCap cap="overview.view"><OverviewPage /></RequireCap> },
         { path: 'account/password', element: <ChangePasswordPage /> },
         { path: 'admin/users', element: <RequireCap cap="admin.users"><UsersPage /></RequireCap> },
         { path: 'documents', element: <RequireCap cap="docs.prepare"><PackagesPage /></RequireCap> },
@@ -58,7 +59,8 @@ const router = createHashRouter([
       ],
     }],
   },
-]);
+];
+const router = createHashRouter(routes);
 
 export default function App() {
   return (

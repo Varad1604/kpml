@@ -15,6 +15,7 @@ export type DecimalString = string;
 export type RoleCode = 'gate' | 'gate_doc' | 'gate_doc_authority' | 'qc' | 'qc_reviewer' | 'qc_manager' | 'plant_head' | 'ho' | 'accountant' | 'head_accountant' | 'admin';
 
 export interface User {
+  overviewAllowed?: boolean;
   id: string;
   username: string;
   displayName: string;

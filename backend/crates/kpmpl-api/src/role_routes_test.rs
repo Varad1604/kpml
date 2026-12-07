@@ -76,6 +76,7 @@ async fn audited_write_role_matrix(pool: PgPool) -> Result<(), Box<dyn std::erro
     docs_store.ensure_ready().await?;
     let (manual_sync_tx, mut manual_sync_rx) = tokio::sync::broadcast::channel(4);
     let state = Arc::new(AppState {
+        overview_roles: super::handlers::overview_roles(None),
         pool: pool.clone(),
         dataman_url: None,
         erp: None,
@@ -93,6 +94,13 @@ async fn audited_write_role_matrix(pool: PgPool) -> Result<(), Box<dyn std::erro
         login_limiter: kpmpl_infra::ratelimit::LoginLimiter::default(),
         max_upload_bytes: 1024 * 1024,
     });
+    let override_state = Arc::new(AppState {
+        overview_roles: super::handlers::overview_roles(Some("ho, qc")),
+        ..(*state).clone()
+    });
+    let override_server = TestServer::new(
+        Router::new().nest("/api/v1", crate::guards::guarded_api_routes(override_state.clone())).with_state(override_state)
+    );
     let server = TestServer::new(
         Router::new()
             .nest("/api/v1", crate::guards::guarded_api_routes(state.clone()))
@@ -327,6 +335,18 @@ async fn audited_write_role_matrix(pool: PgPool) -> Result<(), Box<dyn std::erro
             .add_header("cookie", &cookie)
             .await;
         me.assert_status_ok();
+        if *role == "qc" {
+            for management_role in ["qc_manager", "plant_head"] {
+                sqlx::query("UPDATE users SET roles_json=$2 WHERE id=$1").bind(user_id)
+                    .bind(json!([management_role]).to_string()).execute(&pool).await?;
+                server.get("/api/v1/reports/overview").add_header("cookie", &cookie).await.assert_status_ok();
+            }
+            sqlx::query("UPDATE users SET roles_json=$2 WHERE id=$1").bind(user_id)
+                .bind(json!([role]).to_string()).execute(&pool).await?;
+            override_server.get("/api/v1/reports/overview").add_header("cookie", &cookie).await.assert_status_ok();
+            let session = override_server.get("/api/v1/auth/me").add_header("cookie", &cookie).await;
+            assert_eq!(session.json::<Value>()["data"]["overviewAllowed"], true);
+        }
         assert_eq!(me.json::<Value>()["data"]["roles"], json!([role]));
         if *role == "gate" {
             let route = "/api/v1/receiving-visits";
@@ -486,9 +506,7 @@ async fn audited_write_role_matrix(pool: PgPool) -> Result<(), Box<dyn std::erro
         }
         // R3-L3: the Authority sees the overview (counts only); the plain gate role does not.
         let reporting = &[
-            "gate_doc",
             "gate_doc_authority",
-            "qc",
             "qc_reviewer",
             "ho",
             "accountant",

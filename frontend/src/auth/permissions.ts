@@ -54,6 +54,7 @@ export function capsFor(role: RoleCode): Capability[] {
 }
 
 export function can(user: User | null, cap: Capability): boolean {
+  if (cap === 'overview.view' && user?.overviewAllowed !== undefined) return user.active && user.overviewAllowed;
   return !!user && user.active !== false && user.roles.some((r) => capsFor(r)?.includes(cap));
 }
 

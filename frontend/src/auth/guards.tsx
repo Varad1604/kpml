@@ -21,6 +21,7 @@ export function RequireAuth() {
 export function RequireCap({ cap, children }: { cap: Capability | Capability[]; children: React.ReactNode }) {
   const { user } = useAuth();
   const caps = Array.isArray(cap) ? cap : [cap];
+  if (cap === 'overview.view' && !can(user, cap)) return <h1>You don't have access</h1>;
   if (!caps.some(c => can(user, c))) return <Navigate to="/home" replace />;
   return <>{children}</>;
 }

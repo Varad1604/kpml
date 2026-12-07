@@ -21,7 +21,10 @@ The ignored Rust test, `role_routes_test::audited_write_role_matrix`, requires a
 
 | F4 | The deployed roles lacked the required QC grants and shared above-limit rules. | Added QC Manager and Plant Head roles, explicit approval and remarks rules and missing-only provisioning. | qc_roles_against_each_outcome and audited_write_role_matrix on disposable PostgreSQL port 55563. Rust 45 plus two database tests passed, Vitest 183 passed. | Provision-Users.sql, handlers.rs, role_routes_test.rs, role-matrix.json, permissions.ts, types.ts, backTarget.ts, homeCards.ts, QcInspectionPage.tsx, QcDecision.tsx |
 
+| F5 | Overview authorization included QC and Document Operator, and the reports alias was missing. | The API reads OVERVIEW_ROLES at startup and sends the effective permission at login and session refresh. Both overview URLs use that permission before loading the report. Direct API requests enforce the same setting. | audited_write_role_matrix covers direct access and a QC override. overviewRoutes.test.tsx exercises both URLs for all 11 roles, including zero report calls on denial. | handlers.rs, main.rs, role_routes_test.rs, App.tsx, guards.tsx, permissions.ts, role-matrix.json, types.ts, overviewRoutes.test.tsx |
+
 ## OPEN DECISIONS
 
+* OVERVIEW_ROLES accepts a comma-separated role list. Overview access default changed for qc and gate_doc to 403, pending KPMPL confirmation.
 * RAW_MATERIAL_GROUPS defaults to raw material. Confirm the plant-specific DataMan group codes before expanding the allowlist.
 * Master approval uses the existing admin.users capability. Confirm who owns reviews.

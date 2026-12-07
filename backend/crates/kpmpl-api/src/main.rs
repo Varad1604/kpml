@@ -227,6 +227,7 @@ async fn run(shutdown: impl std::future::Future<Output = ()> + Send + 'static) -
     }
 
     let state = Arc::new(AppState {
+        overview_roles: handlers::overview_roles(std::env::var("OVERVIEW_ROLES").ok().as_deref()),
         pool,
         dataman_url,
         erp,
