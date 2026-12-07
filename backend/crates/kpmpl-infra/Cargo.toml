@@ -1,0 +1,25 @@
+[package]
+name = "kpmpl-infra"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+kpmpl-domain = { path = "../kpmpl-domain" }
+kpmpl-app = { path = "../kpmpl-app" }
+sqlx = { workspace = true }
+tokio = { workspace = true }
+chrono = { workspace = true }
+uuid = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+governor = { workspace = true }
+
+[dev-dependencies]
+sqlx = { workspace = true, features = ["postgres", "uuid", "chrono"] }
+uuid = { workspace = true }
+chrono = { workspace = true }

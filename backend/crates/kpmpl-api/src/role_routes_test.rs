@@ -1,0 +1,1325 @@
+use super::{auth, stamp_request_path, AppState};
+use axum::{
+    http::{Method, StatusCode},
+    middleware, Router,
+};
+use axum_test::TestServer;
+use serde_json::{json, Value};
+use sqlx::PgPool;
+use std::sync::Arc;
+use uuid::Uuid;
+
+const ROLES: &[&str] = &[
+    "gate",
+    "gate_doc",
+    "gate_doc_authority",
+    "qc",
+    "qc_reviewer",
+    "ho",
+    "accountant",
+    "head_accountant",
+    "admin",
+];
+
+struct Case {
+    method: Method,
+    route: &'static str,
+    body: Value,
+    allowed: &'static [&'static str],
+    package: bool,
+    initial_status: Option<&'static str>,
+}
+
+async fn version_of(pool: &PgPool, id: Uuid, package: bool) -> sqlx::Result<String> {
+    let sql = if package { "SELECT version FROM document_packages WHERE id=$1" } else { "SELECT version FROM receiving_visits WHERE id=$1" };
+    Ok(sqlx::query_scalar::<_, i32>(sql).bind(id).fetch_one(pool).await?.to_string())
+}
+
+async fn snapshot(pool: &PgPool, id: Uuid, package: bool) -> sqlx::Result<Value> {
+    let sql = if package {
+        "SELECT jsonb_build_object('package', to_jsonb(p), 'items',          (SELECT jsonb_agg(to_jsonb(i) ORDER BY i.id) FROM package_items i WHERE i.package_id=p.id))          FROM document_packages p WHERE p.id=$1"
+    } else {
+        "SELECT to_jsonb(v) FROM receiving_visits v WHERE v.id=$1"
+    };
+    sqlx::query_scalar(sql).bind(id).fetch_one(pool).await
+}
+
+async fn seed_package_visit(pool: &PgPool) -> sqlx::Result<Uuid> {
+    let id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO receiving_visits (id,official_gate_entry_ref,vehicle_number,supplier_display_name,
+         material_display_name,created_by,qc_status,exit_status,grn_status,official_grn_ref)
+         VALUES ($1,$2,'MH12AB1234','Supplier','Material','fixture','accepted','exited','reference_recorded','GRN-FIXTURE')",
+    ).bind(id).bind(id.to_string()).execute(pool).await?;
+    Ok(id)
+}
+
+// Requires DATABASE_URL for a disposable PostgreSQL server with CREATE DATABASE permission.
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore = "requires a disposable PostgreSQL server"]
+async fn audited_write_role_matrix(pool: PgPool) -> Result<(), Box<dyn std::error::Error>> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let scanner = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let scanner_addr = scanner.local_addr()?;
+    let scan_task = tokio::spawn(async move {
+        for _ in 0..2 {
+            let (mut socket, _) = scanner.accept().await?;
+            let mut packet = [0; 26];
+            socket.read_exact(&mut packet).await?;
+            assert_eq!(&packet[..10], b"zINSTREAM\0");
+            socket.write_all(b"stream: OK\0").await?;
+        }
+        Ok::<_, std::io::Error>(())
+    });
+    let document_root = std::env::temp_dir().join(format!("kpmpl-role-test-{}", Uuid::now_v7()));
+    let docs_store = kpmpl_infra::docstore::DocumentStore::new(&document_root);
+    docs_store.ensure_ready().await?;
+    let (manual_sync_tx, mut manual_sync_rx) = tokio::sync::broadcast::channel(4);
+    let state = Arc::new(AppState {
+        pool: pool.clone(),
+        dataman_url: None,
+        erp: None,
+        erp_automation: Some(crate::erp_automation::ErpAutomation {
+            pool: pool.clone(),
+            erp: None,
+            poll_interval_secs: 60,
+            manual_sync_tx,
+        }),
+        clamav: kpmpl_infra::clamav::ClamAvClient::new(
+            scanner_addr.to_string(),
+            std::time::Duration::from_secs(3),
+        ),
+        docs: docs_store.clone(),
+        login_limiter: kpmpl_infra::ratelimit::LoginLimiter::default(),
+        max_upload_bytes: 1024 * 1024,
+    });
+    let server = TestServer::new(
+        Router::new()
+            .nest("/api/v1", crate::guards::guarded_api_routes(state.clone()))
+            .with_state(state)
+            .layer(middleware::from_fn(crate::guards::json_errors))
+            .layer(middleware::from_fn(stamp_request_path)),
+    );
+    // R3-M2: no session -> 401 before the body is parsed. R3-M3: Axum defaults become JSON.
+    let unauth = server.post("/api/v1/receiving-visits")
+        .add_header("content-type", "application/json")
+        .text("{broken")
+        .await;
+    unauth.assert_status(StatusCode::UNAUTHORIZED);
+    assert_eq!(unauth.json::<Value>()["error"]["code"], "UNAUTHENTICATED");
+    let missing = server.get("/api/v1/no-such-route").await;
+    missing.assert_status(StatusCode::NOT_FOUND);
+    assert_eq!(missing.json::<Value>()["error"]["code"], "NOT_FOUND");
+    let wrong_method = server.put("/api/v1/auth/login").await;
+    wrong_method.assert_status(StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(wrong_method.json::<Value>()["error"]["code"], "METHOD_NOT_ALLOWED");
+    let gate = &["gate", "gate_doc_authority"];
+    let docs = &["gate_doc", "gate_doc_authority"];
+    let cases = [
+        Case {
+            method: Method::PATCH,
+            route: "/receiving-visits/{id}",
+            package: false,
+            initial_status: None,
+            allowed: &["gate", "gate_doc_authority", "admin"],
+            body: json!({"vehicleNumber":"MH12AB1234", "supplierDisplayName":"Supplier",
+                "materialDisplayName":"Material", "grossWeight":{"value":"21000","unit":"kg"},
+                "reason":"Corrected vehicle reference"}),
+        },
+        Case {
+            method: Method::POST,
+            route: "/receiving-visits/{id}/weighments",
+            package: false,
+            initial_status: None,
+            allowed: gate,
+            body: json!({"value":"8000","unit":"kg"}),
+        },
+        Case {
+            method: Method::POST,
+            route: "/receiving-visits/{id}/exit",
+            package: false,
+            initial_status: None,
+            allowed: gate,
+            body: json!({"physicalExitAt":"2026-12-05T09:00:00Z","millChecksConfirmed":true}),
+        },
+        Case {
+            method: Method::POST,
+            route: "/receiving-visits/{id}/grn-links",
+            package: false,
+            initial_status: None,
+            allowed: gate,
+            body: json!({"officialGrnRef":"GRN-A","verifiedInDataManByStaff":true}),
+        },
+        Case {
+            method: Method::PATCH,
+            route: "/document-packages/{id}",
+            package: true,
+            initial_status: None,
+            allowed: docs,
+            body: json!({"invoiceRef":"INV-A"}),
+        },
+        Case {
+            method: Method::PUT,
+            route: "/document-packages/{id}/items/qc_slip/applicability",
+            package: true,
+            initial_status: None,
+            allowed: docs,
+            body: json!({"notApplicableReason":"Supplier exemption"}),
+        },
+        Case {
+            method: Method::POST,
+            route: "/document-packages/{id}/actions",
+            package: true,
+            initial_status: Some("ready_for_gate_check"),
+            allowed: &["gate_doc_authority"],
+            body: json!({"kind":"submit_to_ho", "confirmComplete":true}),
+        },
+        Case {
+            method: Method::POST,
+            route: "/document-packages/{id}/actions",
+            package: true,
+            initial_status: Some("ready_for_gate_check"),
+            allowed: &["gate_doc_authority"],
+            body: json!({"kind":"back_to_draft", "reason":"Recheck invoice"}),
+        },
+        Case {
+            method: Method::POST,
+            route: "/head-office/cases/{id}/reminders",
+            package: true,
+            initial_status: Some("under_ho_review"),
+            allowed: docs,
+            body: json!({"note":"Check Plant Head approval"}),
+        },
+        Case {
+            method: Method::POST,
+            route: "/receiving-visits/{id}/qc-inspections",
+            package: false,
+            initial_status: None,
+            allowed: &["qc"],
+            body: json!({"intent":"submit","measurements":[
+                {"code":"moisture","value":"8.50","unit":"percent"},
+                {"code":"impurity","value":"2","unit":"percent"}]}),
+        },
+        Case {
+            method: Method::POST,
+            route: "/document-packages/{id}/actions",
+            package: true,
+            initial_status: Some("submitted_to_ho"),
+            allowed: &["ho"],
+            body: json!({"kind":"start_review"}),
+        },
+        Case {
+            method: Method::POST,
+            route: "/document-packages/{id}/accounting",
+            package: true,
+            initial_status: Some("verified"),
+            allowed: &["accountant", "head_accountant"],
+            body: json!({"kind":"start_accounting"}),
+        },
+        Case {
+            method: Method::POST,
+            route: "/head-office/cases/{id}/erp-milestones",
+            package: true,
+            initial_status: Some("under_ho_review"),
+            allowed: &["ho"],
+            body: json!({"type":"purchase_voucher","action":"confirm","dataManRef":"PV-1001","verifiedInDataManByStaff":true}),
+        },
+        Case {
+            method: Method::POST,
+            route: "/document-packages/{id}/erp-milestones/plant-head-approval",
+            package: true,
+            initial_status: Some("under_ho_review"),
+            // V-5: the plain document operator no longer records Plant Head approval.
+            allowed: &["gate_doc_authority", "ho"],
+            body: json!({"type":"plant_head_grn_approval","action":"confirm","dataManRef":"GRN-1001","erpOccurredAt":"2026-12-01T10:00:00+05:30","verifiedInDataManByStaff":true}),
+        },
+        Case {
+            method: Method::DELETE,
+            route: "/document-packages/{id}/files/{id}",
+            package: true,
+            initial_status: None,
+            allowed: docs,
+            body: json!({"reason":"Replace the incorrect invoice"}),
+        },
+        Case {
+            method: Method::POST,
+            route: "/qc-inspections/{id}/decisions",
+            package: false,
+            initial_status: None,
+            allowed: &["qc_reviewer"],
+            body: json!({"outcome":"accepted","reason":""}),
+        },
+        Case {
+            method: Method::POST,
+            route: "/head-office/reviews",
+            package: true,
+            initial_status: Some("under_ho_review"),
+            allowed: &["ho"],
+            body: json!({"category":"supplier_invoice","check":"ok"}),
+        },
+        Case {
+            method: Method::POST,
+            route: "/accounting/cases/{id}/checks",
+            package: true,
+            initial_status: Some("with_accounting"),
+            allowed: &["accountant"],
+            body: json!({"checks":[{"type":"bill_passed","status":"ok"},
+                {"type":"gst_checked","status":"ok"},{"type":"tds_checked","status":"ok"}]}),
+        },
+    ];
+    let package_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO document_packages (package_ref,supplier_display_name,created_by,status,accounting_state)          VALUES ('BILL-TEST','Supplier','fixture','verified',$1) RETURNING id",
+    )
+    .bind(json!({"amounts":{"invoiceAmount":"123.45"}}))
+    .fetch_one(&pool)
+    .await?;
+    // V-4: manual gate entries pick supplier/material from the known list.
+    for (kind, value) in [("supplier", "Paper, \"North\""), ("material", "Recovered paper"), ("supplier", "Supplier"), ("material", "Material")] {
+        sqlx::query("INSERT INTO reference_data (id, kind, value) VALUES ($1, $2, $3)")
+            .bind(Uuid::now_v7()).bind(kind).bind(value).execute(&pool).await?;
+    }
+    let file_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO document_files (package_id,category,name,size_bytes,mime_type,uploaded_by,scan_status,content)          VALUES ($1,'supplier_invoice','bill.pdf',8,'application/pdf','fixture','clean',$2) RETURNING id",
+    )
+    .bind(package_id)
+    .bind(b"%PDF-1.7".as_slice())
+    .fetch_one(&pool)
+    .await?;
+    let password_salt = Uuid::now_v7().to_string();
+    let password_hash = auth::hash_password("Initial role test password", &password_salt)
+        .map_err(|error| error.to_string())?;
+    for role in ROLES {
+        let user_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO users (username,password_hash,password_salt,display_name,roles_json)              VALUES ($1,$3,$4,$1,$2) RETURNING id",
+        ).bind(format!("role-test-{role}")).bind(json!([role]).to_string()).bind(&password_hash).bind(&password_salt).fetch_one(&pool).await?;
+        if *role == "gate" {
+            // Existing installations may still have a lock from the previous policy.
+            sqlx::query(
+                "UPDATE users SET failed_login_count = 4, locked_until = NOW() + INTERVAL '15 minutes' WHERE id = $1",
+            ).bind(user_id).execute(&pool).await?;
+        }
+        let login = server.post("/api/v1/auth/login")
+            .add_header("host", "kpmpl.test")
+            .add_header("forwarded", "proto=https")
+            .add_header("x-requested-with", "kpmpl-web")
+            .json(&json!({"username":format!("role-test-{role}"),"password":"Initial role test password"}))
+            .await;
+        login.assert_status_ok();
+        let cookies = login.headers().get_all("set-cookie");
+        let session_header = cookies
+            .iter()
+            .find_map(|header| match header.to_str() {
+                Ok(value) if value.starts_with(auth::COOKIE_NAME) => Some(value),
+                _ => None,
+            })
+            .expect("secure session cookie");
+        assert!(session_header.contains("; Secure"));
+        assert!(session_header.contains("; HttpOnly"));
+        let cookie = session_header
+            .split(';')
+            .next()
+            .expect("session cookie value")
+            .to_owned();
+        let me = server
+            .get("/api/v1/auth/me")
+            .add_header("cookie", &cookie)
+            .await;
+        me.assert_status_ok();
+        assert_eq!(me.json::<Value>()["data"]["roles"], json!([role]));
+        if *role == "gate" {
+            let route = "/api/v1/receiving-visits";
+            let key = Uuid::now_v7().to_string();
+            let input = json!({
+                "officialGateEntryRef": "QA receiving test",
+                "vehicleNumber": "MH12AB1000",
+                "supplierDisplayName": "Paper, \"North\"",
+                "materialDisplayName": "Recovered paper",
+                "grossWeight": { "value": "21000", "unit": "kg" },
+                "notes": "Manual entry: QA test truck not in DataMan"
+            });
+            let submit = |request_key: String, body: Value| {
+                let cookie = cookie.clone();
+                let server = &server;
+                async move {
+                    server.post(route)
+                        .add_header("cookie", &cookie)
+                        .add_header("x-requested-with", "kpmpl-web")
+                        .add_header("idempotency-key", request_key)
+                        .json(&body)
+                        .await
+                }
+            };
+            let (first, replay) = tokio::join!(submit(key.clone(), input.clone()), submit(key.clone(), input.clone()));
+            first.assert_status(StatusCode::CREATED);
+            replay.assert_status(StatusCode::CREATED);
+            assert_eq!(first.json::<Value>(), replay.json::<Value>());
+            let mut edited = input.clone();
+            edited["vehicleNumber"] = json!("MH12AB2000");
+            submit(key, edited).await.assert_status(StatusCode::UNPROCESSABLE_ENTITY);
+            let duplicate = submit(Uuid::now_v7().to_string(), input.clone()).await;
+            duplicate.assert_status(StatusCode::CONFLICT);
+            assert_eq!(
+                duplicate.json::<Value>()["error"]["meta"]["existingId"],
+                first.json::<Value>()["data"]["id"]
+            );
+            let mut invalid = input;
+            invalid["officialGateEntryRef"] = json!("QA incomplete gate form");
+            invalid["grossWeight"]["unit"] = json!("t");
+            submit(Uuid::now_v7().to_string(), invalid).await.assert_status(StatusCode::UNPROCESSABLE_ENTITY);
+            // R3-M4 (generic): same key, different body on another route -> 422 IDEMPOTENCY_KEY_REUSED.
+            let visit_id: Uuid = sqlx::query_scalar("SELECT id FROM receiving_visits WHERE official_gate_entry_ref='QA receiving test'")
+                .fetch_one(&pool).await?;
+            let tare_key = Uuid::now_v7().to_string();
+            let tare = |value: &'static str, version: String| {
+                let cookie = cookie.clone();
+                let server = &server;
+                let tare_key = tare_key.clone();
+                async move {
+                    server.post(&format!("/api/v1/receiving-visits/{visit_id}/weighments"))
+                        .add_header("cookie", &cookie)
+                        .add_header("x-requested-with", "kpmpl-web")
+                        .add_header("idempotency-key", tare_key)
+                        .add_header("if-match", version)
+                        .json(&json!({"value": value, "unit": "kg"}))
+                        .await
+                }
+            };
+            let v1 = version_of(&pool, visit_id, false).await?;
+            let first_tare = tare("8000", v1.clone()).await;
+            first_tare.assert_status_ok();
+            tare("8000", v1.clone()).await.assert_status_ok();
+            let reused = tare("8100", v1).await;
+            reused.assert_status(StatusCode::UNPROCESSABLE_ENTITY);
+            assert_eq!(reused.json::<Value>()["error"]["code"], "IDEMPOTENCY_KEY_REUSED");
+            // R4-G7: kind "gross" is refused, a numeric weight gets a field hint, and the web
+            // app's camelCase correctionReason is honoured on a tare correction.
+            let weigh = |body: Value, version: String| {
+                let cookie = cookie.clone();
+                let server = &server;
+                async move {
+                    server.post(&format!("/api/v1/receiving-visits/{visit_id}/weighments"))
+                        .add_header("cookie", &cookie)
+                        .add_header("x-requested-with", "kpmpl-web")
+                        .add_header("idempotency-key", Uuid::now_v7().to_string())
+                        .add_header("if-match", version)
+                        .json(&body)
+                        .await
+                }
+            };
+            let gross = weigh(json!({"kind": "gross", "value": "9000", "unit": "kg"}), version_of(&pool, visit_id, false).await?).await;
+            gross.assert_status(StatusCode::UNPROCESSABLE_ENTITY);
+            assert!(gross.text().contains("tare"), "{}", gross.text());
+            let numeric = weigh(json!({"kind": "tare", "value": 8200, "unit": "kg"}), version_of(&pool, visit_id, false).await?).await;
+            numeric.assert_status(StatusCode::UNPROCESSABLE_ENTITY);
+            let hint = numeric.json::<Value>()["error"]["message"].as_str().unwrap_or_default().to_string();
+            assert!(hint.contains("'value'") && !hint.contains("deserialize"), "{hint}");
+            let corrected = weigh(json!({"kind": "tare", "value": "8200", "unit": "kg", "correctionReason": "Truck weighed again."}), version_of(&pool, visit_id, false).await?).await;
+            corrected.assert_status_ok();
+            // R3-M2: a role without the permission gets 403 even for a broken body.
+            let forbidden = server.post("/api/v1/document-packages")
+                .add_header("cookie", &cookie)
+                .add_header("x-requested-with", "kpmpl-web")
+                .add_header("idempotency-key", Uuid::now_v7().to_string())
+                .add_header("content-type", "application/json")
+                .text("{not json")
+                .await;
+            forbidden.assert_status(StatusCode::FORBIDDEN);
+            assert_eq!(forbidden.json::<Value>()["error"]["code"], "FORBIDDEN");
+            let report = server.get("/api/v1/reports/receiving.csv").add_header("cookie", &cookie).await;
+            report.assert_status_ok();
+            assert!(report.text().contains(r#""Paper, ""North""""#));
+        }
+        let bill = server
+            .get(&format!("/api/v1/document-files/{file_id}/content"))
+            .add_header("cookie", &cookie)
+            .await;
+        let bill_status = if ["qc", "qc_reviewer"].contains(role) {
+            StatusCode::FORBIDDEN
+        } else {
+            StatusCode::OK
+        };
+        assert_eq!(bill.status_code(), bill_status, "{role} bill file");
+        let package = server
+            .get(&format!("/api/v1/document-packages/{package_id}"))
+            .add_header("cookie", &cookie)
+            .await;
+        if ["gate", "qc", "qc_reviewer"].contains(role) {
+            package.assert_status(StatusCode::FORBIDDEN);
+        } else {
+            package.assert_status_ok();
+            let data = &package.json::<Value>()["data"];
+            assert_eq!(
+                data["accounting"]["amounts"]["invoiceAmount"].as_str(),
+                if ["accountant", "head_accountant"].contains(role) {
+                    Some("123.45")
+                } else {
+                    None
+                },
+                "{role} accounting amounts",
+            );
+        }
+        if docs.contains(role) {
+            let before = snapshot(&pool, package_id, true).await?;
+            let edit = server
+                .patch(&format!("/api/v1/document-packages/{package_id}"))
+                .add_header("cookie", &cookie)
+                .add_header("x-requested-with", "kpmpl-web")
+                .add_header("idempotency-key", Uuid::now_v7().to_string())
+                .add_header("if-match", version_of(&pool, package_id, true).await?)
+                .json(&json!({"invoiceRef":"blocked"}))
+                .await;
+            edit.assert_status(StatusCode::CONFLICT);
+            let na = server
+                .put(&format!(
+                    "/api/v1/document-packages/{package_id}/items/supplier_invoice/applicability"
+                ))
+                .add_header("cookie", &cookie)
+                .add_header("x-requested-with", "kpmpl-web")
+                .add_header("idempotency-key", Uuid::now_v7().to_string())
+                .add_header("if-match", version_of(&pool, package_id, true).await?)
+                .json(&json!({}))
+                .await;
+            na.assert_status(StatusCode::UNPROCESSABLE_ENTITY);
+            assert_eq!(before, snapshot(&pool, package_id, true).await?);
+        }
+        // R3-L3: the Authority sees the overview (counts only); the plain gate role does not.
+        let reporting = &[
+            "gate_doc",
+            "gate_doc_authority",
+            "qc",
+            "qc_reviewer",
+            "ho",
+            "accountant",
+            "head_accountant",
+            "admin",
+        ];
+        let qc_queue = &["gate", "gate_doc_authority", "qc", "qc_reviewer"];
+        let sync_audit = &["accountant", "admin"];
+        let reads: &[(&str, &[&str])] = &[
+            ("/receiving-visits", ROLES),
+            ("/qc/queue", qc_queue),
+            ("/qc/review-queue", &["qc", "qc_reviewer"]),
+            ("/reports/overview", reporting),
+            (
+                "/reports/receiving.csv",
+                &[
+                    "gate",
+                    "gate_doc_authority",
+                    "ho",
+                    "accountant",
+                    "head_accountant",
+                    "admin",
+                ],
+            ),
+            (
+                "/document-packages",
+                &[
+                    "gate_doc",
+                    "gate_doc_authority",
+                    "ho",
+                    "accountant",
+                    "head_accountant",
+                    "admin",
+                ],
+            ),
+            ("/head-office/cases", &["ho", "admin"]),
+            ("/erp/sync/status", sync_audit),
+            ("/erp/sync/log", sync_audit),
+            ("/erp/reconciliation/queue", sync_audit),
+        ];
+        for (route, allowed) in reads {
+            let response = server
+                .get(&format!("/api/v1{route}"))
+                .add_header("cookie", &cookie)
+                .await;
+            if allowed.contains(role) {
+                assert!(
+                    response.status_code().is_success(),
+                    "{role} {route}: {}",
+                    response.text()
+                );
+            } else {
+                assert_eq!(
+                    response.status_code(),
+                    StatusCode::FORBIDDEN,
+                    "{role} {route}"
+                );
+            }
+        }
+        // R3-L2: junk filters are refused, not silently ignored.
+        for junk in [
+            "/receiving-visits?limit=100000",
+            "/receiving-visits?from=2099&to=2000",
+            "/receiving-visits?pageSize=-1",
+            "/receiving-visits?pageSize=100000",
+            "/receiving-visits?sinceDays=0",
+            "/receiving-visits?exitStatus=gone",
+            "/receiving-visits?qcStatus=nope",
+            "/receiving-visits/counts?days=99999999",
+            "/receiving-visits/counts?days=-5",
+            "/receiving-visits/counts?days=abc",
+            "/document-packages?limit=-1",
+        ] {
+            let response = server
+                .get(&format!("/api/v1{junk}"))
+                .add_header("cookie", &cookie)
+                .await;
+            assert_eq!(response.status_code(), StatusCode::BAD_REQUEST, "{role} {junk}: {}", response.text());
+            let body = response.json::<Value>();
+            assert!(matches!(body["error"]["code"].as_str(), Some("BAD_QUERY" | "BAD_REQUEST")), "{role} {junk}: {body}");
+            assert!(!body.to_string().contains("deserialize"), "{role} {junk}: parser text leaked: {body}");
+        }
+        {
+            let ok = server
+                .get("/api/v1/receiving-visits?pageSize=10&page=1&sinceDays=7&qcStatus=pending&exitStatus=on_premises")
+                .add_header("cookie", &cookie)
+                .await;
+            assert!(ok.status_code().is_success(), "{role}: {}", ok.text());
+        }
+        let sync = server
+            .post("/api/v1/erp/sync/trigger")
+            .add_header("cookie", &cookie)
+            .add_header("x-requested-with", "kpmpl-web")
+            .add_header("idempotency-key", Uuid::now_v7().to_string())
+            .await;
+        // Observe the real handler dispatch without connecting to DataMan.
+        let expected = if sync_audit.contains(role) {
+            StatusCode::OK
+        } else {
+            StatusCode::FORBIDDEN
+        };
+        assert_eq!(
+            sync.status_code(),
+            expected,
+            "{role} manual sync: {}",
+            sync.text()
+        );
+        if sync_audit.contains(role) {
+            manual_sync_rx.try_recv()?;
+        } else {
+            assert_eq!(
+                manual_sync_rx.try_recv(),
+                Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+            );
+        }
+
+        let upload_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO document_packages (package_ref,supplier_display_name,created_by) VALUES ($1,'Supplier','fixture') RETURNING id",
+        ).bind(Uuid::now_v7().to_string()).fetch_one(&pool).await?;
+        let file_body = concat!(
+            "--fixture\r\nContent-Disposition: form-data; name=\"category\"\r\n\r\nsupplier_invoice\r\n",
+            "--fixture\r\nContent-Disposition: form-data; name=\"file\"; filename=\"test.pdf\"\r\n",
+            "Content-Type: application/pdf\r\n\r\n%PDF-1.7\r\n--fixture--\r\n"
+        );
+        let before = snapshot(&pool, upload_id, true).await?;
+        let upload = server
+            .post(&format!("/api/v1/document-packages/{upload_id}/files"))
+            .add_header("cookie", &cookie)
+            .add_header("x-requested-with", "kpmpl-web")
+            .add_header("idempotency-key", Uuid::now_v7().to_string())
+            .add_header("if-match", "1")
+            .content_type("multipart/form-data; boundary=fixture")
+            .bytes(file_body.into())
+            .await;
+        let storage_key: Option<String> =
+            sqlx::query_scalar("SELECT storage_key FROM document_files WHERE package_id=$1")
+                .bind(upload_id)
+                .fetch_optional(&pool)
+                .await?;
+        if docs.contains(role) {
+            assert!(
+                upload.status_code().is_success(),
+                "{role} upload: {}",
+                upload.text()
+            );
+            let key = storage_key.expect("allowed upload stores a file");
+            docs_store.delete(&key).await?;
+        } else {
+            upload.assert_status(StatusCode::FORBIDDEN);
+            assert!(storage_key.is_none());
+            assert_eq!(before, snapshot(&pool, upload_id, true).await?);
+        }
+
+        let target_user = Uuid::now_v7();
+        let target_name = format!("target-{target_user}");
+        sqlx::query("INSERT INTO users (id,username,password_hash,password_salt,display_name) VALUES ($1,$2,'','',$2)")
+            .bind(target_user).bind(&target_name).execute(&pool).await?;
+        let created_username = format!("new-{target_user}");
+        for (method, path, body, username) in [
+            (
+                Method::POST,
+                "/api/v1/admin/users".to_owned(),
+                json!({"username":created_username,"displayName":"Test User","roles":["gate"]}),
+                &created_username,
+            ),
+            (
+                Method::PATCH,
+                format!("/api/v1/admin/users/{target_user}"),
+                json!({"displayName":"Changed"}),
+                &target_name,
+            ),
+            (
+                Method::POST,
+                format!("/api/v1/admin/users/{target_user}/reset-password"),
+                json!({}),
+                &target_name,
+            ),
+        ] {
+            let user_row = "SELECT to_jsonb(u) FROM users u WHERE username=$1";
+            let before: Option<Value> = sqlx::query_scalar(user_row)
+                .bind(username)
+                .fetch_optional(&pool)
+                .await?;
+            let response = server
+                .method(method, &path)
+                .add_header("cookie", &cookie)
+                .add_header("x-requested-with", "kpmpl-web")
+                .add_header("idempotency-key", Uuid::now_v7().to_string())
+                .json(&body)
+                .await;
+            let after: Option<Value> = sqlx::query_scalar(user_row)
+                .bind(username)
+                .fetch_optional(&pool)
+                .await?;
+            if *role == "admin" {
+                assert!(
+                    response.status_code().is_success(),
+                    "{role} {path}: {}",
+                    response.text()
+                );
+                assert_ne!(before, after, "{role} {path}");
+            } else {
+                assert_eq!(
+                    response.status_code(),
+                    StatusCode::FORBIDDEN,
+                    "{role} {path}"
+                );
+                assert_eq!(before, after, "{role} {path}");
+            }
+        }
+
+        let entry = format!("gate-{}", Uuid::now_v7());
+        let visit = server
+            .post("/api/v1/receiving-visits")
+            .add_header("cookie", &cookie)
+            .add_header("x-requested-with", "kpmpl-web")
+            .add_header("idempotency-key", Uuid::now_v7().to_string())
+            .json(
+                &json!({"officialGateEntryRef":entry,"vehicleNumber":"MH12AB1234",
+                "supplierDisplayName":"Supplier","materialDisplayName":"Material",
+                "grossWeight":{"value":"20000","unit":"kg"},"notes":"Manual entry: QA test truck"}),
+            )
+            .await;
+        let visit_id: Option<Uuid> =
+            sqlx::query_scalar("SELECT id FROM receiving_visits WHERE official_gate_entry_ref=$1")
+                .bind(&entry)
+                .fetch_optional(&pool)
+                .await?;
+        if gate.contains(role) {
+            assert!(
+                visit.status_code().is_success(),
+                "{role} create visit: {}",
+                visit.text()
+            );
+            assert!(visit_id.is_some());
+        } else {
+            visit.assert_status(StatusCode::FORBIDDEN);
+            assert!(visit_id.is_none());
+        }
+
+        if *role == "gate" {
+            let id = visit_id.expect("Gate created the fixture visit");
+            let before = snapshot(&pool, id, false).await?;
+            for (action, status, body) in [
+                (
+                    "exit",
+                    StatusCode::CONFLICT,
+                    json!({"physicalExitAt":"2026-12-05T09:00:00Z","millChecksConfirmed":true}),
+                ),
+                (
+                    "grn-links",
+                    StatusCode::CONFLICT,
+                    json!({"officialGrnRef":"GRN-01","verifiedInDataManByStaff":true}),
+                ),
+                (
+                    "weighments",
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    json!({"value":"20000","unit":"kg"}),
+                ),
+            ] {
+                server
+                    .post(&format!("/api/v1/receiving-visits/{id}/{action}"))
+                    .add_header("cookie", &cookie)
+                    .add_header("x-requested-with", "kpmpl-web")
+                    .add_header("idempotency-key", Uuid::now_v7().to_string())
+                    .add_header(
+                        "if-match",
+                        sqlx::query_scalar::<_, i32>("SELECT version FROM receiving_visits WHERE id=$1")
+                            .bind(id).fetch_one(&pool).await?.to_string(),
+                    )
+                    .json(&body)
+                    .await
+                    .assert_status(status);
+            }
+            assert_eq!(before, snapshot(&pool, id, false).await?);
+            sqlx::query("UPDATE receiving_visits SET qc_status = 'accepted', tare_weight_value = '8000',
+                         arrived_at = NOW() - INTERVAL '2 hours' WHERE id = $1")
+                .bind(id).execute(&pool).await?;
+            let exit = |at: chrono::DateTime<chrono::Utc>, version: &str| {
+                server.post(&format!("/api/v1/receiving-visits/{id}/exit"))
+                    .add_header("cookie", &cookie)
+                    .add_header("x-requested-with", "kpmpl-web")
+                    .add_header("idempotency-key", Uuid::now_v7().to_string())
+                    .add_header("if-match", version)
+                    .json(&json!({"physicalExitAt":at,"millChecksConfirmed":true}))
+            };
+            let now = chrono::Utc::now();
+            exit(now, "1").await.assert_status(StatusCode::CONFLICT);
+            server.post(&format!("/api/v1/receiving-visits/{id}/grn-links"))
+                .add_header("cookie", &cookie)
+                .add_header("x-requested-with", "kpmpl-web")
+                .add_header("idempotency-key", Uuid::now_v7().to_string())
+                .add_header("if-match", "1")
+                .json(&json!({"officialGrnRef":"GRN-A","verifiedInDataManByStaff":true}))
+                .await.assert_status_ok();
+            exit(now + chrono::Duration::hours(1), "2").await.assert_status(StatusCode::CONFLICT);
+            exit(now - chrono::Duration::hours(3), "2").await.assert_status(StatusCode::CONFLICT);
+            exit(now, "2").await.assert_status_ok();
+
+            let paper_visit = Uuid::now_v7();
+            sqlx::query(
+                "INSERT INTO receiving_visits (id, official_gate_entry_ref, vehicle_number,
+                    supplier_display_name, material_display_name, tare_weight_value, qc_status, created_by)
+                 VALUES ($1, $2, 'MH12AB1234', 'Supplier', 'Material', '8000', 'accepted', 'fixture')",
+            ).bind(paper_visit).bind(paper_visit.to_string()).execute(&pool).await?;
+            let link_grn = |version: &str, body: Value| {
+                server.post(&format!("/api/v1/receiving-visits/{paper_visit}/grn-links"))
+                    .add_header("cookie", &cookie)
+                    .add_header("x-requested-with", "kpmpl-web")
+                    .add_header("idempotency-key", Uuid::now_v7().to_string())
+                    .add_header("if-match", version)
+                    .json(&body)
+            };
+            let date = (now - chrono::Duration::days(1)).date_naive().to_string();
+            let paper = link_grn("1", json!({"handwrittenGrnRef":"PAPER-007","handwrittenGrnDate":date})).await;
+            paper.assert_status_ok();
+            let data = paper.json::<Value>();
+            assert_eq!(data["data"]["handwrittenGrnRef"], "PAPER-007");
+            assert_eq!(data["data"]["handwrittenGrnDate"], date);
+            assert_eq!(data["data"]["grnStatus"], "not_recorded");
+            assert!(data["data"]["officialGrnRef"].is_null());
+            server.post(&format!("/api/v1/receiving-visits/{paper_visit}/exit"))
+                .add_header("cookie", &cookie)
+                .add_header("x-requested-with", "kpmpl-web")
+                .add_header("idempotency-key", Uuid::now_v7().to_string())
+                .add_header("if-match", "2")
+                .json(&json!({"physicalExitAt":now,"millChecksConfirmed":true}))
+                .await.assert_status_ok();
+            link_grn("3", json!({"officialGrnRef":"DM-094","verifiedInDataManByStaff":false}))
+                .await.assert_status(StatusCode::CONFLICT);
+            let reconciled = link_grn("3", json!({"officialGrnRef":"DM-094","verifiedInDataManByStaff":true})).await;
+            reconciled.assert_status_ok();
+            let data = reconciled.json::<Value>();
+            assert_eq!(data["data"]["officialGrnRef"], "DM-094");
+            assert_eq!(data["data"]["handwrittenGrnRef"], "PAPER-007");
+            assert_eq!(data["data"]["exitStatus"], "exited");
+
+            let rejected = Uuid::now_v7();
+            sqlx::query(
+                "INSERT INTO receiving_visits (id, official_gate_entry_ref, vehicle_number,
+                    supplier_display_name, material_display_name, tare_weight_value, qc_status, created_by)
+                 VALUES ($1, $2, 'MH12AB1234', 'Supplier', 'Material', '8000', 'rejected', 'fixture')",
+            ).bind(rejected).bind(rejected.to_string()).execute(&pool).await?;
+            server.post(&format!("/api/v1/receiving-visits/{rejected}/exit"))
+                .add_header("cookie", &cookie)
+                .add_header("x-requested-with", "kpmpl-web")
+                .add_header("idempotency-key", Uuid::now_v7().to_string())
+                .add_header("if-match", "1")
+                .json(&json!({"physicalExitAt":now,"millChecksConfirmed":true}))
+                .await.assert_status_ok();
+        }
+        if *role == "qc" {
+            let closed = seed_package_visit(&pool).await?;
+            sqlx::query("UPDATE receiving_visits SET exit_status='on_premises' WHERE id=$1")
+                .bind(closed)
+                .execute(&pool)
+                .await?;
+            server
+                .post(&format!("/api/v1/receiving-visits/{closed}/qc-inspections"))
+                .add_header("cookie", &cookie)
+                .add_header("x-requested-with", "kpmpl-web")
+                .add_header("idempotency-key", Uuid::now_v7().to_string())
+                .add_header("if-match", "1")
+                .json(&json!({"intent":"submit","measurements":[]}))
+                .await
+                .assert_status(StatusCode::CONFLICT);
+        }
+        if *role == "qc" {
+            let id = seed_package_visit(&pool).await?;
+            sqlx::query("UPDATE receiving_visits SET exit_status='on_premises',qc_status='pending' WHERE id=$1")
+                .bind(id).execute(&pool).await?;
+            let path = format!("/api/v1/receiving-visits/{id}/qc-inspections");
+            let key = Uuid::now_v7().to_string();
+            let submit = || {
+                server
+                    .post(&path)
+                    .add_header("cookie", &cookie)
+                    .add_header("x-requested-with", "kpmpl-web")
+                    .add_header("idempotency-key", &key)
+                    .add_header("if-match", "1")
+                    .json(&json!({"intent":"submit","measurements":[
+                        {"code":"moisture","value":"8.5","unit":"percent"},
+                        {"code":"impurity","value":"2","unit":"percent"}
+                    ]}))
+            };
+            let (first, second) = tokio::join!(async { submit().await }, async { submit().await });
+            first.assert_status_ok();
+            second.assert_status_ok();
+            assert_eq!(first.json::<Value>(), second.json::<Value>());
+            let counts: (i64, i64) = sqlx::query_as(
+                "SELECT COUNT(DISTINCT i.id), COUNT(r.id) FROM qc_inspections i
+                 LEFT JOIN qc_revisions r ON r.inspection_id=i.id WHERE i.visit_id=$1",
+            )
+            .bind(id)
+            .fetch_one(&pool)
+            .await?;
+            assert_eq!(counts, (1, 1));
+            sqlx::query("UPDATE receiving_visits SET qc_status = 'returned' WHERE id = $1")
+                .bind(id).execute(&pool).await?;
+            let mut form = json!({
+                "intent": "draft",
+                "measurements": [{"code":"moisture","value":"8","unit":"percent"},
+                                 {"code":"impurity","value":"2","unit":"percent"}],
+            });
+            let save = |version: Option<&str>, body: &Value| {
+                let request = server.post(&path)
+                    .add_header("cookie", &cookie)
+                    .add_header("x-requested-with", "kpmpl-web")
+                    .add_header("idempotency-key", Uuid::now_v7().to_string());
+                let request = match version {
+                    Some(version) => request.add_header("if-match", version),
+                    None => request,
+                };
+                request.json(body)
+            };
+            save(None, &form).await.assert_status(StatusCode::PRECONDITION_REQUIRED);
+            save(Some("2"), &form).await.assert_status_ok();
+            save(Some("3"), &form).await.assert_status_ok();
+            let drafts: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM qc_revisions r JOIN qc_inspections i ON i.id = r.inspection_id
+                 WHERE i.visit_id = $1 AND r.state = 'draft'",
+            ).bind(id).fetch_one(&pool).await?;
+            assert_eq!(drafts, 1);
+            form["intent"] = json!("submit");
+            save(Some("4"), &form).await.assert_status(StatusCode::UNPROCESSABLE_ENTITY);
+            form["revisionReason"] = json!("Second sample verified");
+            save(Some("4"), &form).await.assert_status_ok();
+        }
+        if *role == "gate_doc" {
+            let id = seed_package_visit(&pool).await?;
+            let create = || {
+                server
+                    .post("/api/v1/document-packages")
+                    .add_header("cookie", &cookie)
+                    .add_header("x-requested-with", "kpmpl-web")
+                    .add_header("idempotency-key", Uuid::now_v7().to_string())
+                    .json(&json!({"visitIds":[id]}))
+            };
+            let (first, second) = tokio::join!(async { create().await }, async { create().await });
+            let statuses = [first.status_code(), second.status_code()];
+            assert!(statuses.contains(&StatusCode::CREATED), "{statuses:?}");
+            assert!(statuses.contains(&StatusCode::CONFLICT), "{statuses:?}");
+            let links: i64 =
+                sqlx::query_scalar("SELECT COUNT(*) FROM package_visits WHERE visit_id=$1")
+                    .bind(id)
+                    .fetch_one(&pool)
+                    .await?;
+            assert_eq!(links, 1);
+        }
+        let invoice = Uuid::now_v7().to_string();
+        let linked_visit = seed_package_visit(&pool).await?;
+        let new_package = server
+            .post("/api/v1/document-packages")
+            .add_header("cookie", &cookie)
+            .add_header("x-requested-with", "kpmpl-web")
+            .add_header("idempotency-key", Uuid::now_v7().to_string())
+            .json(&json!({"invoiceRef":invoice,"visitIds":[linked_visit]}))
+            .await;
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM document_packages WHERE invoice_ref=$1)",
+        )
+        .bind(&invoice)
+        .fetch_one(&pool)
+        .await?;
+        if docs.contains(role) {
+            assert!(
+                new_package.status_code().is_success(),
+                "{role} create package: {}",
+                new_package.text()
+            );
+            assert!(exists);
+        } else {
+            new_package.assert_status(StatusCode::FORBIDDEN);
+            assert!(!exists);
+        }
+        if docs.contains(role) {
+            let pending = seed_package_visit(&pool).await?;
+            sqlx::query("UPDATE receiving_visits SET qc_status='pending' WHERE id=$1")
+                .bind(pending)
+                .execute(&pool)
+                .await?;
+            for id in [pending, linked_visit] {
+                server
+                    .post("/api/v1/document-packages")
+                    .add_header("cookie", &cookie)
+                    .add_header("x-requested-with", "kpmpl-web")
+                    .add_header("idempotency-key", Uuid::now_v7().to_string())
+                    .json(&json!({"visitIds":[id]}))
+                    .await
+                    .assert_status(StatusCode::CONFLICT);
+            }
+            server
+                .post(&format!("/api/v1/document-packages/{package_id}/files"))
+                .add_header("cookie", &cookie)
+                .add_header("x-requested-with", "kpmpl-web")
+                .add_header("idempotency-key", Uuid::now_v7().to_string())
+                .add_header("if-match", version_of(&pool, package_id, true).await?)
+                .content_type("multipart/form-data; boundary=fixture")
+                .bytes(file_body.into())
+                .await
+                .assert_status(StatusCode::CONFLICT);
+        }
+        for case in &cases {
+            let id = Uuid::now_v7();
+            if case.package {
+                sqlx::query("INSERT INTO document_packages (id,package_ref,supplier_display_name,created_by,status)                     VALUES ($1,$2,'Supplier','fixture',$3)")
+                    .bind(id).bind(id.to_string()).bind(case.initial_status.unwrap_or("draft")).execute(&pool).await?;
+                sqlx::query("INSERT INTO package_items (package_id,category,state,na_approval) VALUES ($1,'supplier_invoice',$2,$3)")
+                    .bind(id).bind(if case.initial_status.is_some() { "not_applicable" } else { "missing" })
+                    .bind(case.initial_status.map(|_| "approved")).execute(&pool).await?;
+                if case.method == Method::PUT {
+                    sqlx::query("INSERT INTO package_items (package_id,category) VALUES ($1,'qc_slip')")
+                        .bind(id).execute(&pool).await?;
+                }
+            } else {
+                sqlx::query("INSERT INTO receiving_visits (id,official_gate_entry_ref,vehicle_number,                     supplier_display_name,material_display_name,gross_weight_value,created_by)                     VALUES ($1,$2,'MH12AB1000','Supplier','Material','21000','fixture')")
+                    .bind(id).bind(id.to_string()).execute(&pool).await?;
+            }
+            if case.method == Method::DELETE {
+                sqlx::query("INSERT INTO document_files (id,package_id,category,name,size_bytes,mime_type,uploaded_by,content) VALUES ($1,$1,'supplier_invoice','fixture.pdf',8,'application/pdf','fixture',$2)")
+                    .bind(id).bind(b"%PDF-1.7".as_slice()).execute(&pool).await?;
+            }
+            match case.route {
+                "/receiving-visits/{id}/exit" => {
+                    // Fixed arrival so the fixed exit time stays valid under the R4-G1 lower bound.
+                    sqlx::query("UPDATE receiving_visits SET qc_status='accepted', tare_weight_value='8000', grn_status='reference_recorded', official_grn_ref='GRN-FIXTURE', arrived_at='2026-12-05T08:00:00Z' WHERE id=$1")
+                        .bind(id).execute(&pool).await?;
+                }
+                "/receiving-visits/{id}/grn-links" => {
+                    sqlx::query("UPDATE receiving_visits SET qc_status='accepted', tare_weight_value='8000' WHERE id=$1")
+                        .bind(id)
+                        .execute(&pool)
+                        .await?;
+                }
+                "/document-packages/{id}/actions" if case.body["kind"] == "submit_to_ho" => {
+                    let linked_visit = seed_package_visit(&pool).await?;
+                    sqlx::query("UPDATE document_packages SET visit_ids_json=$1 WHERE id=$2")
+                        .bind(json!([linked_visit]).to_string())
+                        .bind(id)
+                        .execute(&pool)
+                        .await?;
+                    if *role == "gate_doc_authority" {
+                        server
+                            .post(&format!("/api/v1/document-packages/{id}/actions"))
+                            .add_header("cookie", &cookie)
+                            .add_header("x-requested-with", "kpmpl-web")
+                            .add_header("idempotency-key", Uuid::now_v7().to_string())
+                            .add_header("if-match", "1")
+                            .json(&case.body)
+                            .await
+                            .assert_status(StatusCode::CONFLICT);
+                    }
+                    sqlx::query("UPDATE package_items SET state='attached' WHERE package_id=$1")
+                        .bind(id).execute(&pool).await?;
+                    for category in ["factory_grn", "weighbridge_slip"] {
+                        sqlx::query("INSERT INTO package_items (package_id,category,state) VALUES ($1,$2,'attached')")
+                            .bind(id).bind(category).execute(&pool).await?;
+                    }
+                    for category in ["supplier_invoice", "factory_grn", "weighbridge_slip"] {
+                        sqlx::query("INSERT INTO document_files (package_id,category,name,size_bytes,mime_type,uploaded_by,scan_status,content)
+                                     VALUES ($1,$2,'fixture.pdf',8,'application/pdf','fixture','clean',$3)")
+                            .bind(id).bind(category).bind(b"%PDF-1.7".as_slice()).execute(&pool).await?;
+                    }
+                    for category in ["qc_slip", "supporting_bill", "eway_bill"] {
+                        sqlx::query("INSERT INTO package_items (package_id,category,state,not_applicable_reason)
+                                     VALUES ($1,$2,'not_applicable','Not required for fixture')")
+                            .bind(id).bind(category).execute(&pool).await?;
+                    }
+                    // Round 5 N/A approval: submit is blocked while any mark is pending.
+                    if *role == "gate_doc_authority" {
+                        let blocked = server
+                            .post(&format!("/api/v1/document-packages/{id}/actions"))
+                            .add_header("cookie", &cookie)
+                            .add_header("x-requested-with", "kpmpl-web")
+                            .add_header("idempotency-key", Uuid::now_v7().to_string())
+                            .add_header("if-match", "1")
+                            .json(&case.body)
+                            .await;
+                        blocked.assert_status(StatusCode::CONFLICT);
+                        assert_eq!(blocked.json::<Value>()["error"]["code"], "NA_PENDING_APPROVAL");
+                        let decide = |category: &'static str, body: Value, version: &'static str| {
+                            let cookie = cookie.clone();
+                            let server = &server;
+                            async move {
+                                server
+                                    .post(&format!("/api/v1/document-packages/{id}/items/{category}/na-decision"))
+                                    .add_header("cookie", &cookie)
+                                    .add_header("x-requested-with", "kpmpl-web")
+                                    .add_header("idempotency-key", Uuid::now_v7().to_string())
+                                    .add_header("if-match", version)
+                                    .json(&body)
+                                    .await
+                            }
+                        };
+                        // Reject needs a 10+ character reason; a bad decision word is refused.
+                        decide("qc_slip", json!({"decision":"reject"}), "1").await.assert_status(StatusCode::UNPROCESSABLE_ENTITY);
+                        // V-6: approving needs a note as well.
+                        decide("qc_slip", json!({"decision":"approve"}), "1").await.assert_status(StatusCode::UNPROCESSABLE_ENTITY);
+                        decide("qc_slip", json!({"decision":"maybe"}), "1").await.assert_status(StatusCode::UNPROCESSABLE_ENTITY);
+                        // Missing If-Match -> 428.
+                        server
+                            .post(&format!("/api/v1/document-packages/{id}/items/qc_slip/na-decision"))
+                            .add_header("cookie", &cookie)
+                            .add_header("x-requested-with", "kpmpl-web")
+                            .add_header("idempotency-key", Uuid::now_v7().to_string())
+                            .json(&json!({"decision":"approve"}))
+                            .await
+                            .assert_status(StatusCode::PRECONDITION_REQUIRED);
+                        // The person who marked it can't decide it.
+                        sqlx::query("UPDATE package_items SET na_marked_by=$2 WHERE package_id=$1 AND category='eway_bill'")
+                            .bind(id).bind(user_id).execute(&pool).await?;
+                        decide("eway_bill", json!({"decision":"approve","note":"Not needed for this load"}), "1").await.assert_status(StatusCode::CONFLICT);
+                        sqlx::query("UPDATE package_items SET na_marked_by=NULL WHERE package_id=$1")
+                            .bind(id).execute(&pool).await?;
+                        decide("qc_slip", json!({"decision":"approve","note":"Checked with supplier"}), "1").await.assert_status_ok();
+                        decide("supporting_bill", json!({"decision":"approve","note":"Not needed for this load"}), "2").await.assert_status_ok();
+                        decide("eway_bill", json!({"decision":"approve","note":"Not needed for this load"}), "3").await.assert_status_ok();
+                        // Already decided -> 409.
+                        decide("eway_bill", json!({"decision":"approve","note":"Not needed for this load"}), "4").await.assert_status(StatusCode::CONFLICT);
+                        sqlx::query("UPDATE document_packages SET version=1 WHERE id=$1").bind(id).execute(&pool).await?;
+                    } else {
+                        sqlx::query("UPDATE package_items SET na_approval='approved' WHERE package_id=$1 AND state='not_applicable'")
+                            .bind(id).execute(&pool).await?;
+                    }
+                }
+                _ => {}
+            }
+            let mut body = case.body.clone();
+            // V-3: an invoice number is unique per supplier per financial year.
+            if body.get("invoiceRef").is_some() {
+                body["invoiceRef"] = json!(format!("INV-{role}").replace('_', "-"));
+            }
+            match case.route {
+                "/head-office/reviews" => body["packageId"] = json!(id),
+                "/accounting/cases/{id}/checks" => {
+                    sqlx::query(
+                        "UPDATE document_packages SET accounting_state='{}'::jsonb WHERE id=$1",
+                    )
+                    .bind(id)
+                    .execute(&pool)
+                    .await?;
+                }
+                "/head-office/cases/{id}/erp-milestones" if body["type"] == "purchase_voucher" => {
+                    if *role == "ho" {
+                        server.post(&format!("/api/v1/head-office/cases/{id}/erp-milestones"))
+                            .add_header("cookie", &cookie)
+                            .add_header("x-requested-with", "kpmpl-web")
+                            .add_header("idempotency-key", Uuid::now_v7().to_string())
+                            .add_header("if-match", "1")
+                            .json(&body).await.assert_status(StatusCode::CONFLICT);
+                    }
+                    sqlx::query("INSERT INTO erp_milestones (package_id, milestone_type, status, source)
+                                 VALUES ($1, 'plant_head_grn_approval', 'confirmed', 'fixture')")
+                        .bind(id).execute(&pool).await?;
+                }
+                "/qc-inspections/{id}/decisions" => {
+                    sqlx::query("UPDATE receiving_visits SET qc_status='submitted' WHERE id=$1")
+                        .bind(id)
+                        .execute(&pool)
+                        .await?;
+                    sqlx::query("INSERT INTO qc_inspections (id,visit_id,qc_status) VALUES ($1,$1,'submitted')")
+                        .bind(id).execute(&pool).await?;
+                    sqlx::query("INSERT INTO qc_revisions (inspection_id,revision,state,measurements_json,recorded_by)                         VALUES ($1,1,'submitted','[]','fixture')")
+                        .bind(id).execute(&pool).await?;
+                }
+                _ => {}
+            }
+            let before = snapshot(&pool, id, case.package).await?;
+            let path = format!("/api/v1{}", case.route.replace("{id}", &id.to_string()));
+            if case.method == Method::DELETE && case.allowed.contains(role) {
+                server
+                    .delete(&path)
+                    .add_header("cookie", &cookie)
+                    .add_header("x-requested-with", "kpmpl-web")
+                    .add_header("idempotency-key", Uuid::now_v7().to_string())
+                    .add_header("if-match", version_of(&pool, id, case.package).await?)
+                    .await
+                    .assert_status(StatusCode::UNPROCESSABLE_ENTITY);
+                assert_eq!(before, snapshot(&pool, id, true).await?);
+            }
+            if case.route == "/receiving-visits/{id}" && *role == "gate" {
+                // R4-G2 remainder: a correction can't change the loaded weight or use another unit.
+                let before = snapshot(&pool, id, false).await?;
+                for (value, unit) in [("20500", "kg"), ("21000", "t")] {
+                    let mut weight_body = body.clone();
+                    weight_body["grossWeight"] = json!({"value": value, "unit": unit});
+                    server
+                        .method(case.method.clone(), &path)
+                        .add_header("cookie", &cookie)
+                        .add_header("x-requested-with", "kpmpl-web")
+                        .add_header("idempotency-key", Uuid::now_v7().to_string())
+                        .add_header("if-match", "1")
+                        .json(&weight_body)
+                        .await
+                        .assert_status(StatusCode::UNPROCESSABLE_ENTITY);
+                }
+                assert_eq!(before, snapshot(&pool, id, false).await?);
+            }
+            let request_key = Uuid::now_v7().to_string();
+            let response = server
+                .method(case.method.clone(), &path)
+                .add_header("cookie", &cookie)
+                .add_header("x-requested-with", "kpmpl-web")
+                .add_header("idempotency-key", &request_key)
+                .add_header("if-match", "1")
+                .json(&body)
+                .await;
+            let after = snapshot(&pool, id, case.package).await?;
+            if case.allowed.contains(role) {
+                assert!(
+                    response.status_code().is_success(),
+                    "{role} {path}: {}",
+                    response.text()
+                );
+                assert_ne!(before, after, "{role} {path}");
+                if case.route.ends_with("/qc-inspections") {
+                    let replay = server
+                        .post(&path)
+                        .add_header("cookie", &cookie)
+                        .add_header("x-requested-with", "kpmpl-web")
+                        .add_header("idempotency-key", &request_key)
+                        .add_header("if-match", "1")
+                        .json(&body)
+                        .await;
+                    replay.assert_status_ok();
+                    assert_eq!(response.json::<Value>(), replay.json::<Value>());
+                    assert_eq!(after, snapshot(&pool, id, false).await?);
+                    let inspection = response.json::<Value>()["data"]["inspectionId"]
+                        .as_str()
+                        .expect("QC inspection ID")
+                        .to_owned();
+                    sqlx::query("UPDATE users SET roles_json=$1, display_name='renamed inspector' WHERE id=$2")
+                        .bind(json!(["qc","qc_reviewer"]).to_string()).bind(user_id).execute(&pool).await?;
+                    server
+                        .post(&format!("/api/v1/qc-inspections/{inspection}/decisions"))
+                        .add_header("cookie", &cookie)
+                        .add_header("x-requested-with", "kpmpl-web")
+                        .add_header("idempotency-key", Uuid::now_v7().to_string())
+                        .add_header("if-match", "2")
+                        .json(&json!({"outcome":"accepted","reason":""}))
+                        .await
+                        .assert_status(StatusCode::FORBIDDEN);
+                    assert_eq!(after, snapshot(&pool, id, false).await?);
+                    sqlx::query("UPDATE users SET roles_json=$1 WHERE id=$2")
+                        .bind(json!([role]).to_string())
+                        .bind(user_id)
+                        .execute(&pool)
+                        .await?;
+                }
+                if case.route.ends_with("/exit") {
+                    server
+                        .post(&path)
+                        .add_header("cookie", &cookie)
+                        .add_header("x-requested-with", "kpmpl-web")
+                        .add_header("idempotency-key", Uuid::now_v7().to_string())
+                        .add_header("if-match", "2")
+                        .json(&body)
+                        .await
+                        .assert_status(StatusCode::CONFLICT);
+                }
+                if case.method == Method::DELETE {
+                    let detail: String = sqlx::query_scalar(
+                        "SELECT detail FROM timeline_events WHERE package_id=$1 AND action='file_removed'",
+                    ).bind(id).fetch_one(&pool).await?;
+                    assert_eq!(detail, "Replace the incorrect invoice");
+                    assert_eq!(
+                        response.json::<Value>()["data"]["items"][0]["state"],
+                        "missing"
+                    );
+                    server
+                        .post(&format!("/api/v1/document-packages/{id}/actions"))
+                        .add_header("cookie", &cookie)
+                        .add_header("x-requested-with", "kpmpl-web")
+                        .add_header("idempotency-key", Uuid::now_v7().to_string())
+                        .add_header("if-match", "2")
+                        .json(&json!({"kind":"mark_ready"}))
+                        .await
+                        .assert_status(StatusCode::CONFLICT);
+                }
+            } else {
+                assert_eq!(
+                    response.status_code(),
+                    StatusCode::FORBIDDEN,
+                    "{role} {path}"
+                );
+                assert_eq!(before, after, "{role} {path}");
+            }
+        }
+        let other_token = auth::create_session(&pool, &user_id.to_string()).await?;
+        let other_cookie = format!("{}={}", auth::COOKIE_NAME, other_token);
+        if *role == "gate" {
+            sqlx::query("UPDATE users SET must_change_password = true WHERE id = $1")
+                .bind(user_id).execute(&pool).await?;
+            server.get("/api/v1/reports/receiving.csv").add_header("cookie", &cookie)
+                .await.assert_status(StatusCode::FORBIDDEN);
+            server.get("/api/v1/auth/me").add_header("cookie", &cookie).await.assert_status_ok();
+        }
+        // R3-H4: the password policy refuses a weak password and changes nothing.
+        server.post("/api/v1/auth/change-password")
+            .add_header("cookie", &cookie)
+            .json(&json!({"currentPassword":"Initial role test password","newPassword":"changed role test password"}))
+            .await
+            .assert_status(StatusCode::UNPROCESSABLE_ENTITY);
+        let changed_password = server.post("/api/v1/auth/change-password")
+            .add_header("cookie", &cookie)
+            .add_header("host", "kpmpl.test")
+            .add_header("forwarded", "proto=https")
+            .json(&json!({"currentPassword":"Initial role test password","newPassword":"Weigh-Bridge-Slip-2026"}))
+            .await;
+        changed_password.assert_status(StatusCode::NO_CONTENT);
+        let (must_change, changed_at): (bool, Option<chrono::DateTime<chrono::Utc>>) =
+            sqlx::query_as("SELECT must_change_password, password_changed_at FROM users WHERE id = $1")
+                .bind(user_id).fetch_one(&pool).await?;
+        assert!(!must_change && changed_at.is_some(), "{role} password change recorded");
+        for revoked in [&cookie, &other_cookie] {
+            server.get("/api/v1/auth/me").add_header("cookie", revoked)
+                .await.assert_status(StatusCode::UNAUTHORIZED);
+        }
+        let replacement = changed_password.headers().get("set-cookie").unwrap().to_str()?.split(';').next().unwrap();
+        server.get("/api/v1/auth/me").add_header("cookie", replacement).await.assert_status_ok();
+        let logout = server
+            .post("/api/v1/auth/logout")
+            .add_header("cookie", replacement)
+            .add_header("x-requested-with", "kpmpl-web")
+            .await;
+        logout.assert_status(StatusCode::NO_CONTENT);
+        server
+            .get("/api/v1/auth/me")
+            .add_header("cookie", replacement)
+            .await
+            .assert_status(StatusCode::UNAUTHORIZED);
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(3), scan_task).await???;
+    tokio::fs::remove_dir(document_root).await?;
+    Ok(())
+}

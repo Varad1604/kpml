@@ -1,0 +1,97 @@
+/**
+ * v0.8.1 bilingual labels. The app has no language switch yet, so new labels carry both
+ * English and Marathi and are rendered together (see components/ui/Bi.tsx), following the
+ * existing pattern of Marathi role/capability labels in auth/permissions.ts.
+ */
+export interface BiLabel { en: string; mr: string }
+
+export const L = {
+  back: { en: 'Back', mr: 'मागे' },
+  // Truck tracker (9 stages, gate entry → bill posted).
+  stageGate: { en: 'Gate entry done', mr: 'गेट नोंद पूर्ण' },
+  stageQc: { en: 'QC done', mr: 'QC पूर्ण' },
+  stageExit: { en: 'Empty weight / Exit done', mr: 'रिकामे वजन / बाहेर पूर्ण' },
+  stageGrn: { en: 'GRN done', mr: 'GRN पूर्ण' },
+  stageDocs: { en: 'Documentation done', mr: 'कागदपत्रे पूर्ण' },
+  stageHo: { en: 'Head Office verified', mr: 'मुख्य कार्यालय पडताळणी पूर्ण' },
+  stageAccountant: { en: 'Accountant checked', mr: 'लेखापाल तपासणी पूर्ण' },
+  stageHead: { en: 'Head Accountant approved', mr: 'मुख्य लेखापाल मंजूर' },
+  stagePosted: { en: 'Bill posted', mr: 'बिल पोस्ट झाले' },
+  stageDocsHint: { en: 'PDFs + Plant Head GRN approval confirmed', mr: 'PDF + प्लांट हेड GRN मंजुरी निश्चित' },
+  stageHoHint: { en: 'Purchase voucher done', mr: 'खरेदी व्हाउचर पूर्ण' },
+  tracker: { en: 'Truck journey', mr: 'ट्रक प्रवास' },
+  returned: { en: 'Returned', mr: 'परत पाठवले' },
+  current: { en: 'Now', mr: 'सध्या' },
+  took: { en: 'took', mr: 'लागले' },
+  totalTime: { en: 'Total time, gate entry to bill posted', mr: 'एकूण वेळ, गेट नोंद ते बिल पोस्ट' },
+  running: { en: 'Running', mr: 'चालू' },
+  showHistory: { en: 'Show full history', mr: 'संपूर्ण इतिहास दाखवा' },
+  hideHistory: { en: 'Hide full history', mr: 'संपूर्ण इतिहास लपवा' },
+  // Accounting case page (v0.8.1 order).
+  caseHeader: { en: 'Case', mr: 'प्रकरण' },
+  documents: { en: 'Documents', mr: 'कागदपत्रे' },
+  verification: { en: 'Verification', mr: 'पडताळणी' },
+  checkBill: { en: 'Bill passed', mr: 'बिल पास' },
+  checkGst: { en: 'GST', mr: 'GST' },
+  checkTds: { en: 'TDS', mr: 'TDS' },
+  markChecked: { en: 'Mark checked', mr: 'तपासले म्हणून नोंदवा' },
+  noteIssue: { en: 'Note issue', mr: 'त्रुटी नोंदवा' },
+  checked: { en: 'Checked', mr: 'तपासले' },
+  issue: { en: 'Issue', mr: 'त्रुटी' },
+  notChecked: { en: 'Not checked yet', mr: 'अजून तपासले नाही' },
+  approveReturn: { en: 'Approve or return', mr: 'मंजूर करा किंवा परत पाठवा' },
+  caseNo: { en: 'Case No.', mr: 'प्रकरण क्र.' },
+  supplier: { en: 'Supplier', mr: 'पुरवठादार' },
+  invoiceNo: { en: 'Invoice No.', mr: 'बीजक क्र.' },
+  grnNo: { en: 'GRN No.', mr: 'GRN क्र.' },
+  amount: { en: 'Amount', mr: 'रक्कम' },
+  status: { en: 'Status', mr: 'स्थिती' },
+  amountPending: { en: 'Not in the system yet', mr: 'प्रणालीत अजून नाही' },
+  issueNote: { en: 'What is wrong?', mr: 'काय चुकीचे आहे?' },
+  // v0.8.2 (B-02/F-06): Head Accountant → Head Office return.
+  statusReturnedToHo: { en: 'Returned to Head Office', mr: 'मुख्य कार्यालयाकडे परत पाठवले' },
+  returnToHo: { en: 'Return to Head Office', mr: 'मुख्य कार्यालयाकडे परत पाठवा' },
+  returnToHoReason: { en: 'What must Head Office check?', mr: 'मुख्य कार्यालयाने काय तपासावे?' },
+  failedChecks: { en: 'Checks that failed', mr: 'अयशस्वी तपासण्या' },
+  returnedToHoNote: { en: 'The Head Accountant returned this package. Re-verify the documents or ask the Gate for a correction.', mr: 'मुख्य लेखापालांनी हे पॅकेज परत पाठवले. कागदपत्रे पुन्हा पडताळा किंवा गेटकडे दुरुस्ती मागा.' },
+  reverify: { en: 'Re-verify documents', mr: 'कागदपत्रे पुन्हा पडताळा' },
+  restartAccounting: { en: 'Start accounting again', mr: 'लेखा पुन्हा सुरू करा' },
+  // v0.8.3 (Phase 2): HO correction timing, accounting check gates, maker-checker, exit/GRN/package eligibility.
+  startReviewFirst: { en: 'Start the review to check documents or ask the Gate for a correction.', mr: 'कागदपत्रे तपासण्यासाठी किंवा गेटकडे दुरुस्ती मागण्यासाठी आधी पडताळणी सुरू करा.' },
+  recordAllChecks: { en: 'Mark all three checks (checked or issue) before handing over.', mr: 'सुपूर्द करण्यापूर्वी तिन्ही तपासण्या नोंदवा (तपासले किंवा त्रुटी).' },
+  checksSavedOnHandover: { en: 'The checks on screen are saved first, then the package goes to the Head Accountant.', mr: 'स्क्रीनवरील तपासण्या आधी जतन होतील, मग पॅकेज मुख्य लेखापालांकडे जाईल.' },
+  checksMustPass: { en: 'All three checks must be passed before approval or posting. Return the package to resolve an open issue.', mr: 'मंजुरी किंवा पोस्टिंगपूर्वी तिन्ही तपासण्या पास असणे आवश्यक आहे. त्रुटी सोडवण्यासाठी पॅकेज परत पाठवा.' },
+  makerChecker: { en: 'You prepared this accounting, so another Head Accountant must approve and post it.', mr: 'हा लेखा तुम्ही तयार केला आहे, त्यामुळे दुसऱ्या मुख्य लेखापालांनी तो मंजूर करून पोस्ट करावा.' },
+  exitNeedsQcDecision: { en: 'QC decision recorded', mr: 'QC निर्णय नोंदवला' },
+  grnNeedsQc: { en: 'After QC accepts the load, record the DataMan GRN before the truck leaves.', mr: 'QC ने माल स्वीकारल्यानंतर, ट्रक बाहेर जाण्यापूर्वी DataMan मधील GRN क्रमांक नोंदवा.' },
+  grnRejectedLoad: { en: 'QC rejected this load. A GRN No. is not recorded for a rejected load.', mr: 'QC ने हा माल नाकारला. नाकारलेल्या मालासाठी GRN क्र. नोंदवला जात नाही.' },
+  packageEligibleOnly: { en: 'Only trucks that have left, were accepted by QC and have a GRN No. can be added.', mr: 'फक्त बाहेर गेलेले, QC ने स्वीकारलेले आणि GRN क्र. असलेले ट्रक जोडता येतात.' },
+  duplicateInvoice: { en: 'This supplier invoice No. is already used in another package this financial year.', mr: 'हा पुरवठादार बीजक क्र. या आर्थिक वर्षात दुसऱ्या पॅकेजमध्ये आधीच वापरला आहे.' },
+  // v0.8.4 (Phase 3).
+  hoCorrectionNote: { en: 'Sending the package back to the Gate does not reject the load. The Head Office return/hold procedure awaits KPMPL confirmation.', mr: 'पॅकेज गेटकडे परत पाठवल्याने माल नाकारला जात नाही. मुख्य कार्यालयाची परत/रोखण्याची प्रक्रिया KPMPL च्या पुष्टीच्या प्रतीक्षेत आहे.' },
+  amounts: { en: 'Amounts', mr: 'रक्कम' },
+  invoiceAmount: { en: 'Invoice amount (before GST)', mr: 'बीजक रक्कम (GST पूर्वी)' },
+  gstAmount: { en: 'GST amount', mr: 'GST रक्कम' },
+  tdsAmount: { en: 'TDS amount', mr: 'TDS रक्कम' },
+  netPayable: { en: 'Net payable', mr: 'देय निव्वळ रक्कम' },
+  recordAmounts: { en: 'Record amounts', mr: 'रक्कम नोंदवा' },
+  changeAmounts: { en: 'Change amounts', mr: 'रक्कम बदला' },
+  amountsNeeded: { en: 'Record the invoice amount, GST and TDS before handing over.', mr: 'सुपूर्द करण्यापूर्वी बीजक रक्कम, GST आणि TDS नोंदवा.' },
+  netNegative: { en: 'TDS cannot be more than the invoice amount plus GST.', mr: 'TDS ही बीजक रक्कम अधिक GST पेक्षा जास्त असू शकत नाही.' },
+  enterRef: { en: 'Enter accounting reference', mr: 'लेखा संदर्भ नोंदवा' },
+  changeReason: { en: 'Reason for the change', mr: 'बदलाचे कारण' },
+  lockedAfterApproval: { en: 'Approved and locked. To change it, return the package to Head Office and restart the accounting.', mr: 'मंजूर आणि लॉक. बदलण्यासाठी पॅकेज मुख्य कार्यालयाकडे परत पाठवा आणि लेखा पुन्हा सुरू करा.' },
+  lockedAfterPosting: { en: 'The bill is posted. DataMan milestones can no longer be reversed.', mr: 'बिल पोस्ट झाले आहे. DataMan टप्पे आता उलटवता येणार नाहीत.' },
+  scanPending: { en: 'Security scan pending', mr: 'सुरक्षा तपासणी बाकी' },
+  showingOf: { en: 'Showing', mr: 'दाखवत आहे' },
+  addInvoiceNo: { en: 'Add invoice No.', mr: 'बीजक क्र. जोडा' },
+  editInvoiceNo: { en: 'Edit invoice No.', mr: 'बीजक क्र. बदला' },
+  unknownStatus: { en: 'Status not recognised', mr: 'स्थिती ओळखली नाही' },
+  // v0.8.5 (Phase 4).
+  usernameTaken: { en: 'This username is already in use. Choose another.', mr: 'हे वापरकर्तानाव आधीच वापरात आहे. दुसरे निवडा.' },
+  ownAdminRole: { en: 'You cannot remove your own admin role. Ask another administrator.', mr: 'तुम्ही स्वतःची ॲडमिन भूमिका काढू शकत नाही. दुसऱ्या ॲडमिनला सांगा.' },
+  tabReady: { en: 'Ready to check and send', mr: 'तपासून पाठवण्यास तयार' },
+} satisfies Record<string, BiLabel>;
+
+/** "English / मराठी" as one plain string, for title/aria attributes. */
+export const biText = (l: BiLabel) => `${l.en} / ${l.mr}`;

@@ -1,0 +1,10 @@
+tmp/
+backend/bin/
+node_modules/
+target/
+dist/
+*.exe
+.env
+logs/
+*.log
+uploads/
