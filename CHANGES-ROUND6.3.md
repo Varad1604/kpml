@@ -27,6 +27,8 @@ The ignored Rust test, `role_routes_test::audited_write_role_matrix`, requires a
 
 | F7 | The register API accepted only the vehicle spelling. | Added plate to validation and mapped it to the identical vehicle ordering and tie-break. | plate_sort_alias_matches_vehicle | handlers.rs |
 
+| F8 | The visit page interpreted inaccessible inspection details as missing readings. Open lists also waited for polling after a QC save. | Return the latest revision number and state alongside the visit, use them for the status and summary, and refresh mounted views on QC writes in this tab or another. | VisitDetailPage.test.tsx covers inaccessible readings and refresh notification. | handlers.rs, types.ts, VisitDetailPage.tsx, qcRefresh.ts, QcInspectionPage.tsx, QcQueuePage.tsx, ReceivingRegisterPage.tsx, GateArrivals.tsx, FollowUpListPage.tsx |
+
 ## OPEN DECISIONS
 
 * OVERVIEW_ROLES accepts a comma-separated role list. Overview access default changed for qc and gate_doc to 403, pending KPMPL confirmation.

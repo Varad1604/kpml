@@ -81,6 +81,7 @@ export interface DataManPrefill { status: 'available' | 'not_found' | 'unavailab
 export interface DataManGateEntry { docId: string; gateNo: string; vehicle: string; partyCode: string; supplier?: string | null; material?: string | null; arrivedAt: string | null; exited: boolean; visitId: string | null; gateConfirmed: boolean }
 
 export interface ReceivingVisit {
+  latestQcRevision?: Pick<QcRevision, 'revision' | 'state'> | null;
   dataMan?: DataManPrefill;
   dataManInvoice?: { docId: string; number: string };
   dataManLab?: {

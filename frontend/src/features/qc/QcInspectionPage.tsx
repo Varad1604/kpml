@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { notifyQcChange } from './qcRefresh';
 import { SafeForm } from '../../components/ui/SafeForm';
 import { useParams } from 'react-router-dom';
 import { UnsavedChangesGuard } from '../../components/ui/UnsavedChangesGuard';
@@ -134,6 +135,7 @@ function InspectionForm({ visit, inspection, onSaved, notice, setNotice }: {
         { idempotencyKey: idem.current, expectedVersion: visit.version });
       idem.current = newIdempotencyKey();
       setNotice(intent === 'submit' ? 'submitted' : 'draft');
+      notifyQcChange();
       onSaved();
     } catch (err) {
       const e = toApiError(err);

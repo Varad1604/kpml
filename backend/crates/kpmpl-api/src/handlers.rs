@@ -956,12 +956,15 @@ pub async fn get_visit(
         Ok(u) => u,
         Err(_) => return err(not_found()),
     };
-    let row = sqlx::query("SELECT * FROM receiving_visits WHERE id = $1")
-        .bind(&id_uuid)
-        .fetch_optional(&state.pool)
-        .await
-        .ok()
-        .flatten();
+    let row = match sqlx::query("SELECT v.*, (
+        SELECT jsonb_build_object('revision',r.revision,'state',r.state) FROM qc_inspections i
+        JOIN qc_revisions r ON r.inspection_id=i.id WHERE i.visit_id=v.id
+        ORDER BY r.revision DESC LIMIT 1) AS latest_revision FROM receiving_visits v WHERE v.id=$1")
+        .bind(id_uuid).fetch_optional(&state.pool).await {
+        Ok(row) => row,
+        Err(_) => return err(ApiError::new("SERVER_ERROR", "Unable to read the visit.", 500)),
+    };
+    let revision = row.as_ref().and_then(|r| r.try_get::<Option<serde_json::Value>, _>("latest_revision").ok().flatten());
     match row.and_then(|r| row_to_visit(&r)) {
         Some(mut visit) => {
             // Zero-typing prefill: every screen from the Gate to the QC decision reads its
@@ -1029,6 +1032,7 @@ pub async fn get_visit(
                 .then(|| prefill["data"]["labRecords"].as_array().cloned().unwrap_or_default());
             let data_man_status = prefill["status"].clone();
             let mut response = json!(visit);
+            response["latestQcRevision"] = json!(revision);
             response["dataMan"] = prefill;
             if let Some(invoice) = invoice { response["dataManInvoice"] = invoice; }
             if let Some(records) = lab_records {

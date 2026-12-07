@@ -1,3 +1,4 @@
+import { useQcRefresh } from '../qc/qcRefresh';
 import { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { api } from '../../api';
@@ -41,6 +42,7 @@ export function ReceivingRegisterPage() {
     () => api.listVisits({ ...gateViews[view].query, search, page, pageSize: PAGE_SIZE, ...(sinceDays ? { sinceDays } : {}), ...(sort !== 'newest' ? { sort } : {}) }),
     [view, search, page, sinceDays, sort],
   );
+  useQcRefresh(reload);
   const pages = state.data ? Math.max(1, Math.ceil(state.data.total / PAGE_SIZE)) : 1;
   // Count per filter, read with the same queries (one row each, only the total is used).
   const keys = Object.keys(gateViews) as GateViewKey[];

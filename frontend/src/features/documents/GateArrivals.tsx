@@ -1,3 +1,4 @@
+import { useQcRefresh } from '../qc/qcRefresh';
 import { useState } from 'react';
 import { api } from '../../api';
 import { useAutoRefresh } from '../dataman/DataManBits';
@@ -20,6 +21,7 @@ const readyForPackage = (v: ReceivingVisit) => v.exitStatus === 'exited' && v.gr
 
 /** Why a truck cannot join a package yet, in the order the journey goes. */
 function waitingReason(v: ReceivingVisit): string {
+  if (v.qcStatus === 'submitted') return 'Waiting for QC decision';
   if (['pending', 'in_progress', 'submitted', 'returned'].includes(v.qcStatus)) return 'Waiting for QC';
   if (v.qcStatus === 'rejected') return 'Rejected by QC';
   if (v.exitStatus !== 'exited') return 'Not out yet';
@@ -45,6 +47,7 @@ export function GateArrivals({ mode }: { mode: 'gate' | 'ho' }) {
     // Trucks that can join a package now come first; the rest follow in arrival order.
     return mode === 'gate' ? rows.sort((a, b) => Number(canJoin(b)) - Number(canJoin(a))) : rows;
   }, []);
+  useQcRefresh(reload);
   useAutoRefresh(reload);
   const [shown, setShown] = useState(CARDS_AT_ONCE);
   const all = state.data ?? [];

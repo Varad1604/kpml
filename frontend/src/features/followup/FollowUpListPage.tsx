@@ -1,3 +1,4 @@
+import { useQcRefresh } from '../qc/qcRefresh';
 import { useEffect, useMemo, useState } from 'react';
 import { useAutoRefresh } from '../dataman/DataManBits';
 import { useSearchParams } from 'react-router-dom';
@@ -49,6 +50,7 @@ const CARDS_AT_ONCE = 50;
 
 function nextStep(v: ReceivingVisit): string {
   if (v.exitStatus === 'on_premises' && !v.tareWeight) return 'Weigh empty truck';
+  if (v.qcStatus === 'submitted') return 'Waiting for QC decision';
   if (v.exitStatus === 'on_premises' && ['pending', 'in_progress', 'submitted', 'returned'].includes(v.qcStatus)) return 'Waiting for QC';
   if (needsGrn(v)) return v.handwrittenGrnRef ? 'Link official GRN' : 'Enter GRN No.';
   if (v.exitStatus === 'on_premises') return 'Let truck out';
@@ -83,6 +85,7 @@ export function FollowUpListPage() {
     const r = await listRecentVisits(api);
     return Object.fromEntries(tabs.map((t) => [t.key, r.data.filter(t.test).length]));
   }, [search]);
+  useQcRefresh(reload);
   useAutoRefresh(reload);
   useAutoRefresh(badges.reload);
   const [shown, setShown] = useState(CARDS_AT_ONCE);

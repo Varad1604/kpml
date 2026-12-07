@@ -1,3 +1,4 @@
+import { useQcRefresh } from '../qc/qcRefresh';
 import { historyLabel, historyDetail } from '../../lib/historyLabels';
 import { DataManNotice } from '../dataman/DataManBits';
 import { useLocation, useParams } from 'react-router-dom';
@@ -29,19 +30,25 @@ export function VisitDetailPage() {
     const [visit, inspection, timeline] = await Promise.all([api.getVisit(id), api.getQcInspection(id).catch(() => null), api.getTimeline(id)]);
     return { visit, inspection, timeline };
   }, [id]);
+  useQcRefresh(reload);
   const crumbs = [{ label: 'Receiving Register', to: '/receiving' }, { label: 'Entry' }];
 
   if (state.status === 'loading' && !state.data) return <><PageHeader back="/home" title="Receiving entry" crumbs={crumbs} /><LoadingState /></>;
   if (state.status === 'error') return <><PageHeader back="/home" title="Receiving entry" crumbs={crumbs} /><ErrorState error={state.error} onRetry={reload} /></>;
   const { visit: v, inspection, timeline } = state.data!;
   const net = deriveNet(v.grossWeight, v.tareWeight);
-  const submitted = inspection?.revisions.filter((r) => r.state === 'submitted').at(-1);
+  const latest = v.latestQcRevision === undefined ? inspection?.revisions.at(-1) : v.latestQcRevision;
+  const submitted = latest?.state === 'submitted' ? latest : null;
+  const status = latest && ['pending', 'submitted', 'in_progress'].includes(v.qcStatus)
+    ? (submitted ? 'submitted' : 'in_progress') : v.qcStatus;
+  const readingDetail = latest ? 'Latest readings are a draft.' :
+    ['pending', 'in_progress'].includes(status) ? 'No readings submitted' : 'Revision details unavailable.';
 
   const fu = can(user, 'gate.followup');
   return (
     <>
       <PageHeader back="/home" mono title={v.officialGateEntryRef} crumbs={[{ label: 'Receiving Register', to: '/receiving' }, { label: v.officialGateEntryRef }]}
-        status={<VisitStatusTags qc={v.qcStatus} exit={v.exitStatus} grn={v.grnStatus} />}
+        status={<VisitStatusTags qc={status} exit={v.exitStatus} grn={v.grnStatus} />}
         description={<><span className="font-mono text-ink">{v.vehicleNumber}</span> · {v.supplierDisplayName} · {v.materialDisplayName}</>}
         actions={<>
           {can(user, 'receiving.edit') && v.exitStatus === 'on_premises' && <ButtonLink to={`/receiving/${v.id}/correct`} variant="ghost">Correct details</ButtonLink>}
@@ -58,7 +65,7 @@ export function VisitDetailPage() {
           <Section title="Where it stands">
             <ul className="border-t border-rule">
               {[
-                { stage: 'QC', tag: <QcTag s={v.qcStatus} />, detail: submitted ? <>Latest submitted: revision <span className="font-mono">{submitted.revision}</span></> : 'No readings submitted' },
+                { stage: 'QC', tag: <QcTag s={status} />, detail: submitted ? <>Latest submitted: revision <span className="font-mono">{submitted.revision}</span></> : readingDetail },
                 { stage: 'Exit', tag: <ExitTag s={v.exitStatus} />, detail: v.physicalExitAt ? <>Out at <span className="font-mono">{formatDateTime(v.physicalExitAt)}</span></> : 'Truck inside' },
                 { stage: 'GRN (DataMan)', tag: <GrnTag s={v.grnStatus} />, detail: v.officialGrnRef ? <>GRN No. <span className="font-mono text-ink">{v.officialGrnRef}</span>, entered by staff</> : v.handwrittenGrnRef ? `Official GRN pending · handwritten GRN ${v.handwrittenGrnRef} · ${v.handwrittenGrnDate}` : 'Not entered yet' },
               ].map((r) => (
@@ -96,7 +103,7 @@ export function VisitDetailPage() {
           <Section title="QC readings">
             {inspection && (inspection.revisions.length || inspection.reviews.length)
               ? <QcHistory inspection={inspection} />
-              : <p className="border-t border-rule py-3 text-[16px] text-muted">No QC readings yet.</p>}
+              : <p className="border-t border-rule py-3 text-[16px] text-muted">{latest ? 'Detailed readings unavailable.' : readingDetail}</p>}
             <div className="mt-4"><NoDeductionNotice /></div>
           </Section>
         </div>

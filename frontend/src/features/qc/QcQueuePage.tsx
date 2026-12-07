@@ -1,3 +1,4 @@
+import { useQcRefresh } from '../qc/qcRefresh';
 import { useEffect } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useWorkPaging } from '../../hooks/useWorkPaging';
@@ -32,6 +33,7 @@ export function QcQueuePage() {
   const setQ = (v: string) => setParams((p) => { p.delete('page'); if (v) p.set('q', v); else p.delete('q'); return p; }, { replace: true });
   const actors = actorsFor(useAuth().user);
   const { state, reload } = useAsync(() => api.qcPage({ page, sort, status: tab, search: q }), [page, sort, tab, q]);
+  useQcRefresh(reload);
   // New trucks arrive from DataMan on their own; keep the queue current without a tap.
   useEffect(() => {
     const t = window.setInterval(() => { if (document.visibilityState === 'visible') reload(); }, 30000);
