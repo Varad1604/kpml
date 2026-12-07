@@ -17,7 +17,12 @@ export interface WriteOptions {
 }
 export type VersionedWrite = WriteOptions & { expectedVersion: number };
 
+export interface WorkQuery { page: number; sort: string; status: string; search?: string }
+export type WorkPage<T> = Page<T> & { counts: Record<string, number> };
+
 export interface ReceivingApi {
+  qcPage(q: WorkQuery): Promise<WorkPage<QcQueueItem>>;
+  packagePage(q: WorkQuery): Promise<WorkPage<DocumentPackageView>>;
   // auth
   login(username: string, password: string): Promise<User>;
   me(): Promise<User | null>;

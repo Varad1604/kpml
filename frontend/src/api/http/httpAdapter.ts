@@ -17,7 +17,7 @@
  *    writes are never retried automatically (the user retries with the same key).
  *  - JSON is passed through untouched: decimals stay strings ("15000.000"), refs stay strings.
  */
-import type { ReceivingApi } from '../ReceivingApi';
+import type { ReceivingApi, WorkPage } from '../ReceivingApi';
 import { ApiError, type ApiErrorCode } from '../errors';
 import { config } from '../../config';
 import { emitSessionExpired } from '../../auth/sessionEvents';
@@ -302,6 +302,8 @@ export function createHttpAdapter(deps: HttpAdapterDeps): ReceivingApi {
     recordGrn: (id, input, o) => call<ReceivingVisit>('POST', `/receiving-visits/${enc(id)}/grn-links`, { json: input, ...v(o) }),
 
     /* ---- 5.4 QC ---- */
+    qcPage: q => call<WorkPage<QcQueueItem>>('GET', `/qc/queue${qs(q)}`),
+    packagePage: q => call<WorkPage<DocumentPackageView>>('GET', `/document-packages${qs(q)}`),
     getQcQueue: () => call<QcQueueItem[]>('GET', '/qc/queue'),
     getQcInspection: async (visitId) => (await inspections(visitId))[0] ?? null,
     submitQc: (visitId, input, o) => call<QcInspection>('POST', `/receiving-visits/${enc(visitId)}/qc-inspections`, { json: input, ...v(o) }),

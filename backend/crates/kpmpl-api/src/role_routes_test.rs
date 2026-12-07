@@ -566,6 +566,35 @@ async fn audited_write_role_matrix(pool: PgPool) -> Result<(), Box<dyn std::erro
                 );
             }
         }
+        if *role == "gate" {
+            sqlx::query("INSERT INTO receiving_visits (official_gate_entry_ref,vehicle_number,supplier_display_name,material_display_name,created_by,arrived_at)
+                SELECT 'QA-R63-page-' || n,'QA-R63-truck-' || n,'QA-R63-supplier','QA-R63-material','QA-R63-fixture', NOW() - n * interval '1 minute'
+                FROM generate_series(1,204) n").execute(&pool).await?;
+            for (page, size, first) in [(1, 50, 204), (5, 4, 4)] {
+                let response = server.get(&format!("/api/v1/qc/queue?page={page}&status=pending&search=QA-R63-page-"))
+                    .add_header("cookie", &cookie).await;
+                response.assert_status_ok();
+                let body = response.json::<Value>();
+                let list = &body["data"];
+                assert_eq!(list["total"], 204);
+                assert_eq!(list["counts"]["pending"], 204);
+                assert_eq!(list["data"].as_array().unwrap().len(), size);
+                assert_eq!(list["data"][0]["visit"]["officialGateEntryRef"], format!("QA-R63-page-{first}"));
+            }
+        }
+        if *role == "gate_doc" {
+            sqlx::query("INSERT INTO document_packages (package_ref,supplier_display_name,created_by,status)
+                SELECT 'QA-R63-package-' || n,'QA-R63-' || lpad(n::text, 3, '0'),'QA-R63-fixture','ready_for_gate_check'
+                FROM generate_series(1,53) n").execute(&pool).await?;
+            let response = server.get("/api/v1/document-packages?page=2&sort=supplier&status=ready_for_gate_check")
+                .add_header("cookie", &cookie).await;
+            response.assert_status_ok();
+            let body = response.json::<Value>();
+            let list = &body["data"];
+            assert!(list["total"].as_i64().unwrap() >= 53);
+            assert_eq!(list["total"], list["counts"]["ready_for_gate_check"]);
+            assert_eq!(list["data"][0]["supplierDisplayName"], "QA-R63-051");
+        }
         // R3-L2: junk filters are refused, not silently ignored.
         for junk in [
             "/receiving-visits?limit=100000",

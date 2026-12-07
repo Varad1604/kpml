@@ -248,7 +248,34 @@ function checkPackageVisits(db: MockDb, visitIds: string[], fields: Record<strin
   }
 }
 
+function mockWorkPage<T>(rows: T[], q: import('../ReceivingApi').WorkQuery, fields: (item: T) => Record<string, string>) {
+  const counts: Record<string, number> = {};
+  const matches = rows.map(item => ({item, keys: fields(item)})).filter(({keys}) =>
+    [keys.vehicle, keys.gateEntry, keys.supplier].join(' ').toLowerCase().includes((q.search ?? '').trim().toLowerCase()));
+  for (const {keys} of matches) counts[keys.status!] = (counts[keys.status!] ?? 0) + 1;
+  const selected = matches.filter(({keys}) => !q.status || q.status.split(',').includes(keys.status!));
+  selected.sort((a, b) => {
+    const key = ['newest', 'oldest'].includes(q.sort) ? 'date' : q.sort;
+    const cmp = (a.keys[key] ?? '').localeCompare(b.keys[key] ?? '');
+    return (q.sort === 'newest' ? -cmp : cmp) || a.keys.id!.localeCompare(b.keys.id!);
+  });
+  return { counts, page: q.page, pageSize: 50, total: selected.length, data: selected.slice((q.page - 1) * 50, q.page * 50).map(r => r.item) };
+}
+
 export const mockAdapter: ReceivingApi = {
+  async qcPage(q) {
+    return mockWorkPage(await mockAdapter.getQcQueue(), q, ({visit: v}) => ({
+      id: v.id, status: v.qcStatus, date: v.arrivedAt ?? v.createdAt,
+      vehicle: v.vehicleNumber, gateEntry: v.officialGateEntryRef, supplier: v.supplierDisplayName,
+    }));
+  },
+  async packagePage(q) {
+    return mockWorkPage(await mockAdapter.listPackages('gate'), q, p => ({
+      id: p.id, status: p.status, date: p.createdAt, supplier: p.supplierDisplayName,
+      vehicle: p.visits.map(v => v.vehicleNumber).sort()[0] ?? '',
+      gateEntry: p.visits.map(v => v.officialGateEntryRef).sort()[0] ?? '',
+    }));
+  },
   /* ================= auth ================= */
   async login(username, password) {
     await delay();

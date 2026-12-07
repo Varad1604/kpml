@@ -2140,11 +2140,54 @@ pub async fn record_grn(
 // QC (§5.4)
 // ============================================================================
 
+#[derive(serde::Deserialize)]
+pub struct WorkListQuery {
+    page: Option<i64>,
+    sort: Option<String>,
+    status: Option<String>,
+    search: Option<String>,
+}
+
+impl WorkListQuery {
+    fn offset(&self) -> Result<i64, ApiError> {
+        let page = self.page.unwrap_or(1);
+        if !(1..=100_000).contains(&page) || !matches!(self.sort.as_deref(), None | Some("oldest" | "newest" | "gateEntry" | "vehicle" | "supplier")) {
+            return Err(ApiError::new("BAD_QUERY", "Use a positive page and sort by newest, oldest, gateEntry, vehicle or supplier.", 400));
+        }
+        Ok((page - 1) * 50)
+    }
+
+    fn statuses(&self) -> Vec<&str> {
+        self.status.as_deref().unwrap_or("").split(',').filter(|s| !s.is_empty()).collect()
+    }
+
+    fn response<T: Serialize>(&self, data: Vec<T>, counts: HashMap<String, i64>) -> Response {
+        if self.page.is_none() && self.status.is_none() && self.sort.is_none() && self.search.is_none() { return ok(data); }
+        let statuses = self.statuses();
+        let total: i64 = counts.iter().filter(|(s, _)| statuses.is_empty() || statuses.contains(&s.as_str())).map(|(_, n)| n).sum();
+        ok(json!({"data": data, "page": self.page.unwrap_or(1), "pageSize": 50, "total": total, "counts": counts}))
+    }
+
+    fn limit(&self) -> Option<i64> {
+        (self.page.is_some() || self.status.is_some() || self.sort.is_some() || self.search.is_some()).then_some(50)
+    }
+}
+
+const QC_QUEUE_FILTER: &str = r#"v.qc_status IN ('pending', 'in_progress', 'submitted', 'returned')
+             AND NOT (
+                 v.created_by = 'erp_automation' AND v.qc_status = 'pending'
+                 AND v.exit_status = 'on_premises'
+                 AND COALESCE(v.arrived_at, v.created_at) < NOW() - INTERVAL '7 days'
+             )
+             AND NOT (v.created_by = 'erp_automation' AND v.qc_status = 'pending' AND v.exit_status = 'exited') AND ($1 = '' OR strpos(lower(concat_ws(' ', v.vehicle_number, v.official_gate_entry_ref, v.supplier_display_name)), lower($1)) > 0)"#;
+
 /// GET /qc/queue
 pub async fn get_qc_queue(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
+    Query(q): Query<WorkListQuery>,
 ) -> Response {
+    let offset = match q.offset() { Ok(n) => n, Err(e) => return err(e) };
     let user = match require_user(State(state.clone()), headers).await {
         Ok(user) => user,
         Err(response) => return response,
@@ -2156,7 +2199,7 @@ pub async fn get_qc_queue(
     // receiving visit, and the per-truck lookups made this list time out ("No connection").
     // Trucks the sync created from old DataMan history (over 7 days, never touched by QC)
     // are left out; they are not waiting for a sample.
-    let rows = match sqlx::query(
+    let sql = format!(
         r#"SELECT v.*, lr.latest_revision, rr.last_return_reason
            FROM receiving_visits v
            LEFT JOIN LATERAL (
@@ -2170,16 +2213,15 @@ pub async fn get_qc_queue(
                WHERE qi.visit_id = v.id AND qr.outcome = 'returned'
                ORDER BY qr.recorded_at DESC LIMIT 1
            ) rr ON TRUE
-           WHERE v.qc_status IN ('pending', 'in_progress', 'submitted', 'returned')
-             AND NOT (
-                 v.created_by = 'erp_automation' AND v.qc_status = 'pending'
-                 AND v.exit_status = 'on_premises'
-                 AND COALESCE(v.arrived_at, v.created_at) < NOW() - INTERVAL '7 days'
-             )
-             AND NOT (v.created_by = 'erp_automation' AND v.qc_status = 'pending' AND v.exit_status = 'exited')
-           ORDER BY v.created_at ASC
-           LIMIT 500"#,
-    )
+           WHERE {QC_QUEUE_FILTER} AND (cardinality($2::text[]) = 0 OR v.qc_status = ANY($2))
+           ORDER BY {} LIMIT $3 OFFSET $4"#, visit_sort_order(q.sort.as_deref().unwrap_or("oldest")));
+    let search = q.search.as_deref().unwrap_or("").trim();
+    let counts_sql = format!("SELECT qc_status, count(*) FROM receiving_visits v WHERE {QC_QUEUE_FILTER} GROUP BY qc_status");
+    let counts = match sqlx::query_as::<_, (String, i64)>(&counts_sql).bind(search).fetch_all(&state.pool).await {
+        Ok(rows) => rows.into_iter().collect(),
+        Err(_) => return err(ApiError::new("SERVER_ERROR", "Unable to count the QC queue.", 500)),
+    };
+    let rows = match sqlx::query(&sql).bind(search).bind(q.statuses()).bind(q.limit()).bind(offset)
     .fetch_all(&state.pool)
     .await
     {
@@ -2200,7 +2242,7 @@ pub async fn get_qc_queue(
             });
         }
     }
-    ok(items)
+    q.response(items, counts)
 }
 
 /// GET /receiving-visits/{visitId}/qc-inspections
@@ -3080,7 +3122,9 @@ pub async fn admin_reset_password(
 pub async fn list_packages(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
+    Query(q): Query<WorkListQuery>,
 ) -> Response {
+    let offset = match q.offset() { Ok(n) => n, Err(e) => return err(e) };
     let user = match require_user(State(state.clone()), headers).await {
         Ok(user) => user,
         Err(response) => return response,
@@ -3088,14 +3132,29 @@ pub async fn list_packages(
     if let Err(error) = authorize(&user, "docs.view") {
         return err(error);
     }
-    let rows = sqlx::query("SELECT * FROM document_packages ORDER BY created_at DESC").fetch_all(&state.pool).await.unwrap_or_default();
+    let counts = match sqlx::query_as::<_, (String, i64)>("SELECT status, count(*) FROM document_packages GROUP BY status").fetch_all(&state.pool).await {
+        Ok(rows) => rows.into_iter().collect(),
+        Err(_) => return err(ApiError::new("SERVER_ERROR", "Unable to count packages.", 500)),
+    };
+    let sort = match q.sort.as_deref() {
+        Some("oldest") => "p.created_at ASC",
+        Some("gateEntry") => "(SELECT min(v.official_gate_entry_ref) FROM package_visits pv JOIN receiving_visits v ON v.id=pv.visit_id WHERE pv.package_id=p.id) ASC",
+        Some("vehicle") => "(SELECT min(v.vehicle_number) FROM package_visits pv JOIN receiving_visits v ON v.id=pv.visit_id WHERE pv.package_id=p.id) ASC",
+        Some("supplier") => "lower(p.supplier_display_name) ASC",
+        _ => "p.created_at DESC",
+    };
+    let sql = format!("SELECT p.* FROM document_packages p WHERE cardinality($1::text[])=0 OR p.status=ANY($1) ORDER BY {sort}, p.id LIMIT $2 OFFSET $3");
+    let rows = match sqlx::query(&sql).bind(q.statuses()).bind(q.limit()).bind(offset).fetch_all(&state.pool).await {
+        Ok(rows) => rows,
+        Err(_) => return err(ApiError::new("SERVER_ERROR", "Unable to load packages.", 500)),
+    };
     let mut packages = Vec::new();
     for r in &rows {
         if let Some(p) = row_to_package_view(&state.pool, r).await.map(|package| package_for_user(package, &user)) {
             packages.push(p);
         }
     }
-    ok(packages)
+    q.response(packages, counts)
 }
 
 fn package_for_user(mut package: DocumentPackageView, user: &User) -> DocumentPackageView {

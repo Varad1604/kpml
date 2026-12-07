@@ -23,6 +23,8 @@ The ignored Rust test, `role_routes_test::audited_write_role_matrix`, requires a
 
 | F5 | Overview authorization included QC and Document Operator, and the reports alias was missing. | The API reads OVERVIEW_ROLES at startup and sends the effective permission at login and session refresh. Both overview URLs use that permission before loading the report. Direct API requests enforce the same setting. | audited_write_role_matrix covers direct access and a QC override. overviewRoutes.test.tsx exercises both URLs for all 11 roles, including zero report calls on denial. | handlers.rs, main.rs, role_routes_test.rs, App.tsx, guards.tsx, permissions.ts, role-matrix.json, types.ts, overviewRoutes.test.tsx |
 
+| F6 | QC read a capped queue and both screens filtered arrays in the browser. | Both lists request 50 sorted records per page and full counts by status. QC defaults to oldest arrival. | queue_and_documents_accept_paging_and_sort and audited_write_role_matrix verify the last four of 204 pending trucks and page two of a supplier-sorted package list. | guards.rs, handlers.rs, role_routes_test.rs, ReceivingApi.ts, httpAdapter.ts, mockAdapter.ts, QcQueuePage.tsx, DocumentPages.tsx, HomePage.tsx, useWorkPaging.tsx |
+
 ## OPEN DECISIONS
 
 * OVERVIEW_ROLES accepts a comma-separated role list. Overview access default changed for qc and gate_doc to 403, pending KPMPL confirmation.

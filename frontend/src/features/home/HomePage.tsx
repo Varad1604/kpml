@@ -27,9 +27,9 @@ async function loadCounts(user: User, need: Set<CountKey>): Promise<Partial<Reco
     })).then(keep));
   }
   if ((need.has('qcWaiting') || need.has('qcDecide')) && can(user, 'qc.queue.view')) {
-    jobs.push(api.getQcQueue().then((q) => {
-      out.qcWaiting = q.filter((i) => ['pending', 'in_progress', 'returned'].includes(i.visit.qcStatus)).length;
-      out.qcDecide = q.filter((i) => i.visit.qcStatus === 'submitted').length;
+    jobs.push(api.qcPage({page: 1, status: 'pending', sort: 'oldest'}).then(({counts}) => {
+      out.qcWaiting = (counts.pending ?? 0) + (counts.in_progress ?? 0) + (counts.returned ?? 0);
+      out.qcDecide = counts.submitted ?? 0;
     }));
   }
   if (['docsPrep', 'docsSend', 'docsFix'].some((k) => need.has(k as CountKey)) && can(user, 'docs.prepare')) {

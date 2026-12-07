@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { config } from '../../config';
 import { prefillOf, useAutoRefresh } from '../dataman/DataManBits';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
@@ -7,6 +7,7 @@ import { StepIndicator, StepPanel, SuccessPanel, SummaryList, WizardFooter } fro
 import { NumberPlate, TruckCard } from '../../components/truck/TruckCard';
 import { actorsFor } from '../../components/truck/truckStage';
 import { cn } from '../../components/ui/cn';
+import { useWorkPaging } from '../../hooks/useWorkPaging';
 import { api } from '../../api';
 import { listRecentVisits } from '../../api/listAll';
 import { useAsync } from '../../hooks/useAsync';
@@ -50,18 +51,20 @@ const tabs: { key: string; label: string; states: PackageStatus[] }[] = [
 export function PackagesPage() {
   const [params, setParams] = useSearchParams();
   const tab = tabs.find((t) => t.key === params.get('tab')) ?? tabs[0]!;
-  const { state, reload } = useAsync(() => api.listPackages('gate'), []);
+  const { page, sort, controls } = useWorkPaging('newest');
+  const { state, reload } = useAsync(() => api.packagePage({ page, sort, status: tab.states.join(',') }), [page, sort, tab]);
   useAutoRefresh(reload);
-  const counts = useMemo(() => Object.fromEntries(tabs.map((t) => [t.key, (state.data ?? []).filter((p) => t.states.includes(p.status)).length])), [state.data]);
-  const rows = (state.data ?? []).filter((p) => tab.states.includes(p.status));
+  const counts = state.data?.counts ?? {};
+  const rows = state.data?.data ?? [];
   return (
     <>
       <PageHeader title="Document Packages" description="One package per supplier invoice, sent to Head Office as PDFs." actions={<ButtonLink to="/documents/new">New package</ButtonLink>} />
       <ListCard>
         <ListToolbar>
           <Tabs label="Package status" active={tab.key} onSelect={(k) => setParams({ tab: k })}
-            items={tabs.map((t) => ({ key: t.key, label: t.label, count: state.data ? counts[t.key] : null }))} />
+            items={tabs.map((t) => ({ key: t.key, label: t.label, count: state.data ? t.states.reduce((sum, status) => sum + (counts[status] ?? 0), 0) : null }))} />
         </ListToolbar>
+        {controls(state.data?.total)}
         {state.status === 'loading' && !state.data && <LoadingState />}
         {state.status === 'error' && <ErrorState error={state.error} onRetry={reload} />}
         {state.data && state.status !== 'error' && (rows.length === 0

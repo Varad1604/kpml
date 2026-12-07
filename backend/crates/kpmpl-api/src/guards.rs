@@ -93,8 +93,9 @@ pub fn allowed_query_keys(method: &Method, route: &str) -> Option<&'static [&'st
         "/receiving-visits" => &["search", "qcStatus", "exitStatus", "grnStatus", "page", "pageSize", "sinceDays", "sort"],
         "/receiving-visits/counts" => &["days"],
         "/document-packages/{id}" => &["fresh"],
-        "/document-packages" | "/head-office/cases" | "/accounting/queue" | "/head-accountant/cases"
-        | "/admin/users" | "/qc/queue" | "/qc/review-queue" | "/reports/overview" => &[],
+        "/document-packages" | "/qc/queue" => &["page", "sort", "status", "search"],
+        "/head-office/cases" | "/accounting/queue" | "/head-accountant/cases"
+        | "/admin/users" | "/qc/review-queue" | "/reports/overview" => &[],
         _ => return None,
     };
     Some(keys)
@@ -259,6 +260,14 @@ mod tests {
         assert_eq!(unknown_query_key(Some("limit=-1"), packages).as_deref(), Some("limit"));
         assert_eq!(unknown_query_key(None, packages), None);
         assert!(allowed_query_keys(&Method::POST, "/receiving-visits").is_none());
+    }
+
+    #[test]
+    fn queue_and_documents_accept_paging_and_sort() {
+        for route in ["/qc/queue", "/document-packages"] {
+            let keys = allowed_query_keys(&Method::GET, route).unwrap();
+            assert_eq!(unknown_query_key(Some("page=2&sort=vehicle&status=pending"), keys), None);
+        }
     }
 
     #[test]
