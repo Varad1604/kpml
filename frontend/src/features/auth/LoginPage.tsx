@@ -98,7 +98,7 @@ export function LoginPage() {
         </div>
       </div>
       <footer className="mx-auto w-full max-w-[1280px] px-5 pb-6 md:px-8 lg:pl-[calc(2rem+8%)]">
-        <p className="border-t border-rule pt-3 font-mono text-[15px] text-muted">Kaygaon Paper Mills · Gate to Bill · {config.isDemo ? 'prototype ' : ''}v0.6</p>
+        <p className="border-t border-rule pt-3 font-mono text-[15px] text-muted">Kaygaon Paper Mills · Gate to Bill · {config.isDemo ? 'prototype ' : ''}v0.6.3</p>
       </footer>
     </div>
   );

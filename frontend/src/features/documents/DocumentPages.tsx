@@ -236,6 +236,7 @@ export function NewPackagePage() {
 export function PackagePage() {
   const { id = '' } = useParams();
   const { user } = useAuth();
+  const local = useAsync(() => api.getPackage(id, { local: true }), [id]);
   // "Read DataMan again" asks for a fresh read; the one-minute refresh takes the last good one.
   const freshNext = useRef(false);
   const { state, reload, setData } = useAsync(async () => {
@@ -254,9 +255,10 @@ export function PackagePage() {
   const [invManual, setInvManual] = useState(false);
   const crumbs = [{ label: 'Document Packages', to: '/documents' }, { label: 'Package' }];
 
-  if (state.status === 'loading' && !state.data) return <><PageHeader back="/documents" title="Package" crumbs={crumbs} /><LoadingState /></>;
-  if (state.status === 'error' && !state.data) return <><PageHeader back="/documents" title="Package" crumbs={crumbs} /><ErrorState error={state.error} onRetry={reload} /></>;
-  const p = state.data!;
+  const loaded = state.data?.id === id ? state.data : local.state.data?.id === id ? local.state.data : null;
+  if (!loaded && state.status === 'error') return <><PageHeader back="/documents" title="Package" crumbs={crumbs} /><ErrorState error={state.error} onRetry={reload} /></>;
+  if (!loaded) return <><PageHeader back="/documents" title="Package" crumbs={crumbs} /><LoadingState /></>;
+  const p = loaded;
   // "Pending" below means nobody confirmed the step here yet; DataMan may already show it done.
   const headApproval = p.erp.find((m) => m.type === 'plant_head_grn_approval')
     && { confirmed: p.erp.find((m) => m.type === 'plant_head_grn_approval')!.status === 'confirmed', inDataMan: dataManGrnApproval(p) };

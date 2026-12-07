@@ -283,7 +283,7 @@ export function createHttpAdapter(deps: HttpAdapterDeps): ReceivingApi {
 
     /* ---- 5.2 receiving ---- */
     listVisits: (q) => call<Page<ReceivingVisit>>('GET', `/receiving-visits${qs(q)}`),
-    getVisit: (id) => call<ReceivingVisit>('GET', `/receiving-visits/${enc(id)}`),
+    getVisit: (id, opts) => call<ReceivingVisit>('GET', `/receiving-visits/${enc(id)}${opts?.local ? '?local=1' : ''}`),
     createVisit: (input, o) => call<ReceivingVisit>('POST', '/receiving-visits', { json: input, idempotencyKey: o.idempotencyKey }),
     correctVisit: (id, input, o) => call<ReceivingVisit>('PATCH', `/receiving-visits/${enc(id)}`, { json: input, ...v(o) }),
     getTimeline: (id) => call<TimelineEvent[]>('GET', `/receiving-visits/${enc(id)}/timeline`),
@@ -334,7 +334,7 @@ export function createHttpAdapter(deps: HttpAdapterDeps): ReceivingApi {
 
     /* ---- 5.7 document packages ---- */
     listPackages: (scope) => call<DocumentPackageView[]>('GET', scope === 'ho' ? '/head-office/cases' : scope === 'accounting' ? '/accounting/queue' : '/document-packages'),
-    getPackage: (id, opts) => call<DocumentPackageView>('GET', `/document-packages/${enc(id)}${qs(opts?.fresh ? { fresh: 1 } : {})}`),
+    getPackage: (id, opts) => call<DocumentPackageView>('GET', `/document-packages/${enc(id)}${opts?.fresh ? '?fresh=1' : opts?.local ? '?local=1' : ''}`),
     createPackage: (input, o) => call<DocumentPackageView>('POST', '/document-packages', { json: input, idempotencyKey: o.idempotencyKey }),
     updatePackage: (id, input, o) => call<DocumentPackageView>('PATCH', `/document-packages/${enc(id)}`, { json: input, ...v(o) }),
     attachFile: (id, input, o) => {

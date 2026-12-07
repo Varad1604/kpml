@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { notifyQcChange } from './qcRefresh';
 import { SafeForm } from '../../components/ui/SafeForm';
 import { useParams } from 'react-router-dom';
@@ -28,16 +28,17 @@ export function QcInspectionPage() {
   const { visitId = '' } = useParams();
   // Lives above the form so the confirmation survives the reload/remount after saving.
   const [notice, setNotice] = useState<Notice>(null);
-  const { state, reload } = useAsync(async () => {
-    const [visit, inspection] = await Promise.all([api.getVisit(visitId), api.getQcInspection(visitId)]);
-    return { visit, inspection };
-  }, [visitId]);
+  const local = useAsync(() => api.getVisit(visitId, { local: true }), [visitId]);
+  const { state, reload: reloadVisit } = useAsync(() => api.getVisit(visitId), [visitId]);
+  const { state: inspection, reload: reloadInspection } = useAsync(() => api.getQcInspection(visitId), [visitId]);
+  const reload = useCallback(() => { reloadVisit(); reloadInspection(); }, [reloadVisit, reloadInspection]);
+  const visit = state.data?.id === visitId ? state.data : local.state.data?.id === visitId ? local.state.data : null;
 
   const crumbs = [{ label: 'QC Queue', to: '/qc' }, { label: 'Inspection' }];
-  if (state.status === 'loading' && !state.data) return <><PageHeader back="/qc" title="QC Inspection" crumbs={crumbs} /><LoadingState label="Loading inspection…" /></>;
-  if (state.status === 'error' && !state.data) return <><PageHeader back="/qc" title="QC Inspection" crumbs={crumbs} /><ErrorState error={state.error} onRetry={reload} /></>;
-  const { visit, inspection } = state.data!;
-  return <InspectionForm key={`${visit.id}-${visit.version}-${(visit.dataMan?.status === 'available' ? visit.dataMan.data?.readings ?? [] : []).map((x) => `${x.code}=${x.value}`).join(',')}`} visit={visit} inspection={inspection} onSaved={reload} notice={notice} setNotice={setNotice} />;
+  const error = state.status === 'error' ? state.error : inspection.status === 'error' ? inspection.error : null;
+  if (error) return <><PageHeader back="/qc" title="QC Inspection" crumbs={crumbs} /><ErrorState error={error} onRetry={reload} /></>;
+  if (!visit || inspection.data === undefined || (inspection.data && inspection.data.visitId !== visitId)) return <><PageHeader back="/qc" title="QC Inspection" crumbs={crumbs} /><LoadingState label="Loading inspection…" /></>;
+  return <InspectionForm key={`${visit.id}-${visit.version}-${(visit.dataMan?.status === 'available' ? visit.dataMan.data?.readings ?? [] : []).map((x) => `${x.code}=${x.value}`).join(',')}`} visit={visit} inspection={inspection.data} onSaved={reload} notice={notice} setNotice={setNotice} />;
 }
 
 type Notice = 'draft' | 'submitted' | `decided:${QcDecisionOutcome}` | null;

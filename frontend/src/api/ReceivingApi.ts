@@ -32,7 +32,7 @@ export interface ReceivingApi {
 
   // receiving
   listVisits(q: VisitListQuery): Promise<Page<ReceivingVisit>>;
-  getVisit(id: string): Promise<ReceivingVisit>;
+  getVisit(id: string, opts?: { local?: boolean }): Promise<ReceivingVisit>;
   createVisit(input: CreateReceivingVisitInput, opts: WriteOptions): Promise<ReceivingVisit>;
   correctVisit(id: string, input: CorrectVisitInput, opts: VersionedWrite): Promise<ReceivingVisit>;
   getTimeline(visitId: string): Promise<TimelineEvent[]>;
@@ -73,7 +73,7 @@ export interface ReceivingApi {
    *  'accounting' = packages from HO verification onward (upgrade 2026-11-03). */
   listPackages(scope: 'gate' | 'ho' | 'accounting'): Promise<DocumentPackageView[]>;
   /** `fresh` reads DataMan again instead of the page's last good read. */
-  getPackage(id: string, opts?: { fresh?: boolean }): Promise<DocumentPackageView>;
+  getPackage(id: string, opts?: { fresh?: boolean; local?: boolean }): Promise<DocumentPackageView>;
   createPackage(input: CreatePackageInput, opts: WriteOptions): Promise<DocumentPackageView>;
   updatePackage(id: string, input: UpdatePackageInput, opts: VersionedWrite): Promise<DocumentPackageView>;
   attachFile(id: string, input: AttachFileInput, opts: VersionedWrite): Promise<DocumentPackageView>;

@@ -570,6 +570,11 @@ async fn audited_write_role_matrix(pool: PgPool) -> Result<(), Box<dyn std::erro
             sqlx::query("INSERT INTO receiving_visits (official_gate_entry_ref,vehicle_number,supplier_display_name,material_display_name,created_by,arrived_at)
                 SELECT 'QA-R63-page-' || n,'QA-R63-truck-' || n,'QA-R63-supplier','QA-R63-material','QA-R63-fixture', NOW() - n * interval '1 minute'
                 FROM generate_series(1,204) n").execute(&pool).await?;
+            let id: Uuid = sqlx::query_scalar("SELECT id FROM receiving_visits WHERE official_gate_entry_ref='QA-R63-page-204'").fetch_one(&pool).await?;
+            let local = server.get(&format!("/api/v1/receiving-visits/{id}?local=1"))
+                .add_header("cookie", &cookie).await;
+            local.assert_status_ok();
+            assert!(local.json::<Value>()["data"].get("dataMan").is_none());
             sqlx::query("INSERT INTO receiving_visits (official_gate_entry_ref,vehicle_number,supplier_display_name,material_display_name,created_by)
                 VALUES ('QA-R63-DHOGate    2026  6894','QA-R63-truck','QA-R63-supplier','QA-R63-material','QA-R63-fixture')").execute(&pool).await?;
             let matches = server.get("/api/v1/receiving-visits?search=dhogate%20%202026%206894")

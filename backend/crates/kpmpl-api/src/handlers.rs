@@ -945,6 +945,7 @@ pub async fn get_visit(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Path(id): Path<String>,
+    Query(params): Query<HashMap<String, String>>,
 ) -> Response {
     let user = match require_user(State(state.clone()), headers).await {
         Ok(user) => user,
@@ -968,6 +969,11 @@ pub async fn get_visit(
     let revision = row.as_ref().and_then(|r| r.try_get::<Option<serde_json::Value>, _>("latest_revision").ok().flatten());
     match row.and_then(|r| row_to_visit(&r)) {
         Some(mut visit) => {
+            if params.get("local").is_some_and(|value| value == "1") {
+                let mut response = json!(visit);
+                response["latestQcRevision"] = json!(revision);
+                return ok(response);
+            }
             // Zero-typing prefill: every screen from the Gate to the QC decision reads its
             // values from here instead of asking a person to type or copy them.
             // DataMan is read within a fixed time (PREFILL_BUDGET in erp.rs): a truck's screen
@@ -3575,6 +3581,9 @@ pub async fn get_package(
     match row {
         Some(r) => match row_to_package_view(&state.pool, &r).await.map(|package| package_for_user(package, &user)) {
             Some(package) => {
+                if params.get("local").is_some_and(|value| value == "1") {
+                    return ok(package);
+                }
                 let fresh = params.get("fresh").is_some_and(|value| value == "1" || value == "true");
                 let gate_ids: Vec<String> = package.visits.iter().map(|visit| visit.official_gate_entry_ref.clone()).collect();
                 // The last good read is kept for two minutes: this page re-loads every minute

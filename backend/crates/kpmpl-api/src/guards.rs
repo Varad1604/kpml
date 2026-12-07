@@ -92,7 +92,8 @@ pub fn allowed_query_keys(method: &Method, route: &str) -> Option<&'static [&'st
     let keys: &'static [&'static str] = match route {
         "/receiving-visits" => &["search", "qcStatus", "exitStatus", "grnStatus", "page", "pageSize", "sinceDays", "sort"],
         "/receiving-visits/counts" => &["days"],
-        "/document-packages/{id}" => &["fresh"],
+        "/receiving-visits/{id}" => &["local"],
+        "/document-packages/{id}" => &["fresh", "local"],
         "/document-packages" | "/qc/queue" => &["page", "sort", "status", "search"],
         "/head-office/cases" | "/accounting/queue" | "/head-accountant/cases"
         | "/admin/users" | "/qc/review-queue" | "/reports/overview" => &[],

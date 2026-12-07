@@ -37,6 +37,8 @@ The ignored Rust test, `role_routes_test::audited_write_role_matrix`, requires a
 
 | F12 | Cards showed blank identifiers, large badges lacked separators and old timestamps stayed relative. | Show Not recorded for blank identifiers, group counts and use the date for ages over 365 days. Verify literal display and existing CSV formula escaping. | displayFormatting.test.tsx | format.ts, Tabs.tsx, Layout.tsx, TruckCard.tsx, displayFormatting.test.tsx |
 
+| F13 | First render waited on DataMan. File metadata and QC review history lacked indexes matching their detail queries. | Render saved detail while DataMan loads. Add indexes for active package files and QC reviews. Set the release footer to v0.6.3. | audited_write_role_matrix verifies the saved visit response. On 55563 with 400,000 synthetic rows per table, file lookup went from 1.768 ms to 0.442 ms. QC review lookup went from 3.116 ms to 3.613 ms with PostgreSQL retaining the original index. Live first-render timing is pending. | handlers.rs, guards.rs, role_routes_test.rs, 20261207000003_detail_indexes.sql, ReceivingApi.ts, httpAdapter.ts, QcInspectionPage.tsx, DocumentPages.tsx, LoginPage.tsx |
+
 ## OPEN DECISIONS
 
 * OVERVIEW_ROLES accepts a comma-separated role list. Overview access default changed for qc and gate_doc to 403, pending KPMPL confirmation.
