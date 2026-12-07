@@ -15,6 +15,8 @@ The ignored Rust test, `role_routes_test::audited_write_role_matrix`, requires a
 |---|---|---|---|---|
 | F1 | The picker and validator trusted different sets of historical names. | Added an approval table, pending sync discovery, a shared approved list, and admin list and review endpoints. | synced_spare_is_unapproved (failed before, passed after on disposable PostgreSQL) | 20261207000001_master_items.sql, handlers.rs, main.rs, guards.rs, erp_automation.rs, role_routes_test.rs |
 
+| F2 | Browser-controlled datalists, an unconditional material default and step-specific Cancel. | Searchable comboboxes open on focus, normalize whitespace, and use approved options. Cancel appears on every step. | NewReceivingPage.test.tsx covers the default and all four steps with 610 suppliers. | NewReceivingPage.tsx, NewReceivingPage.test.tsx, package.json, package-lock.json |
+
 ## OPEN DECISIONS
 
 * RAW_MATERIAL_GROUPS defaults to raw material. Confirm the plant-specific DataMan group codes before expanding the allowlist.

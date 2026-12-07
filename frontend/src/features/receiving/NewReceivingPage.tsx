@@ -31,7 +31,7 @@ interface FormValues {
 }
 const empty: FormValues = {
   officialGateEntryRef: '', arrivedAt: '', vehicleNumber: '', supplierDisplayName: '',
-  materialDisplayName: 'Domestic Waste Paper', challanRef: '', poRef: '', gross: '', notes: '',
+  materialDisplayName: '', challanRef: '', poRef: '', gross: '', notes: '',
 };
 type Errors = Partial<Record<keyof FormValues, string>>;
 
@@ -83,7 +83,7 @@ export function NewReceivingPage() {
   const [serverError, setServerError] = useState<ApiError | null>(null);
   const [saved, setSaved] = useState<ReceivingVisit | null>(null);
   const idemKey = useRef(newIdempotencyKey());
-  const listId = useId();
+
   const ref = useAsync(() => api.getReferenceData(), []);
   // Zero typing: the truck is picked from DataMan and every field is filled from it.
   const dmList = useAsync(async () => (api.listDataManGateEntries ? api.listDataManGateEntries() : null), []);
@@ -182,7 +182,7 @@ export function NewReceivingPage() {
     if (manual.size > 0 && manualReason.trim().length < 10 && step <= 2 && (step > 0 || manual.has('vehicleNumber'))) { setErrors({ notes: 'Give the reason DataMan was overridden (at least 10 characters).' }); return; }
     // U12 / V-4: a manual (non-DataMan) entry picks supplier and material from the list.
     if (step === 1 && !picked && ref.state.status === 'success') {
-      const known = (list: string[], v: string) => list.some((x) => x.trim().toLowerCase() === v.trim().toLowerCase());
+      const known = (list: string[], v: string) => list.some((x) => normalizeMaster(x) === normalizeMaster(v));
       const e: Errors = {};
       if (values.supplierDisplayName.trim() && !known(ref.state.data.suppliers, values.supplierDisplayName)) e.supplierDisplayName = 'Pick the supplier from the list. A new supplier must first be added by Admin.';
       if (values.materialDisplayName.trim() && !known(ref.state.data.materials, values.materialDisplayName)) e.materialDisplayName = 'Pick the material from the list. A new material must first be added by Admin.';
@@ -292,17 +292,16 @@ export function NewReceivingPage() {
         )}
         {step === 1 && (
           <StepPanel title="What is it carrying?" hint={locked.supplierDisplayName ? 'Read from DataMan.' : 'Start typing to pick from the list.'}>
+            {!picked && ref.state.status === 'error' && <Alert tone="danger">Could not load the approved master. <button type="button" onClick={ref.reload}>Retry</button></Alert>}
             {picked && <DataManWait missing={waitingFor.filter((k) => k !== 'gross').length > 0 || supplierIsCode} onCheck={() => pick({ docId: values.officialGateEntryRef } as DataManGateEntry)} busy={!!picking}
               onOverride={() => overrideKeys([...(supplierIsCode ? ['supplierDisplayName' as const] : []), ...(['materialDisplayName', 'challanRef', 'poRef'] as const).filter((k) => !values[k])])} />}
             {manual.size > 0 && <ManualReason value={manualReason} onChange={setManualReason} error={errors.notes} />}
-            <TextField label="Supplier" required list={`${listId}-sup`} autoComplete="off" value={values.supplierDisplayName} onChange={set('supplierDisplayName')} error={errors.supplierDisplayName} autoFocus={!picked && !locked.supplierDisplayName} {...lockProps('supplierDisplayName')} />
-            <TextField label="Material" required list={`${listId}-mat`} autoComplete="off" value={values.materialDisplayName} onChange={set('materialDisplayName')} error={errors.materialDisplayName} {...lockProps('materialDisplayName')} />
+            <MasterField options={ref.state.status === 'success' ? ref.state.data.suppliers : []} label="Supplier" required autoComplete="off" value={values.supplierDisplayName} onChange={set('supplierDisplayName')} error={errors.supplierDisplayName} autoFocus={!picked && !locked.supplierDisplayName} {...lockProps('supplierDisplayName')} />
+            <MasterField options={ref.state.status === 'success' ? ref.state.data.materials : []} label="Material" required autoComplete="off" value={values.materialDisplayName} onChange={set('materialDisplayName')} error={errors.materialDisplayName} {...lockProps('materialDisplayName')} />
             <div className="grid gap-5 sm:grid-cols-2">
               <TextField label="Challan No." mono autoComplete="off" spellCheck={false} value={values.challanRef} onChange={set('challanRef')} error={errors.challanRef} hint={picked ? 'Comes from the GRN once stores save it in DataMan. Not needed to continue.' : 'If the driver has one.'} {...lockProps('challanRef')} />
               <TextField label="PO No." mono autoComplete="off" spellCheck={false} value={values.poRef} onChange={set('poRef')} error={errors.poRef} hint={picked ? 'Comes from the weighbridge slip or GRN in DataMan. Not needed to continue.' : 'If known.'} {...lockProps('poRef')} />
             </div>
-            <datalist id={`${listId}-sup`}>{ref.state.status === 'success' && ref.state.data.suppliers.map((x) => <option key={x} value={x} />)}</datalist>
-            <datalist id={`${listId}-mat`}>{ref.state.status === 'success' && ref.state.data.materials.map((x) => <option key={x} value={x} />)}</datalist>
           </StepPanel>
         )}
         {step === 2 && (
@@ -330,12 +329,50 @@ export function NewReceivingPage() {
             <p className="text-[16px] text-ink-soft">When you save, the truck goes to the QC queue for a sample.</p>
           </StepPanel>
         )}
-        <WizardFooter onBack={step > 0 ? () => setStep((s) => s - 1) : undefined} nextSubmits busy={submitting}
+        <WizardFooter onBack={step > 0 ? () => setStep((s) => s - 1) : undefined} nextSubmits busy={submitting} nextDisabled={step === 1 && !picked && ref.state.status !== 'success'}
           nextLabel={step < STEPS.length - 1 ? 'Next' : submitting ? 'Saving…' : 'Save and send to QC'}
-          extra={step === 0 ? <ButtonLink to="/home" variant="ghost">Cancel</ButtonLink> : undefined} />
+          extra={<ButtonLink to="/home" variant="ghost">Cancel</ButtonLink>} />
       </SafeForm>
     </div>
   );
+}
+
+function normalizeMaster(value: string) {
+  return value.trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+function MasterField({ options, value, onChange, ...props }: Omit<React.ComponentProps<typeof TextField>, 'value' | 'onChange'> & {
+  options: string[];
+  value: string;
+  onChange: (event: { target: { value: string } }) => void;
+}) {
+  const id = useId();
+  const [open, setOpen] = useState(false);
+  const [active, setActive] = useState(-1);
+  const matches = useMemo(() => options.filter(item => normalizeMaster(item).includes(normalizeMaster(value))), [options, value]);
+  const choose = (item: string) => { onChange({ target: { value: item } }); setOpen(false); setActive(-1); };
+  if (props.readOnly) return <TextField {...props} value={value} />;
+  return <div>
+    <TextField {...props} role="combobox" aria-autocomplete="list" aria-expanded={open} aria-controls={id}
+      aria-activedescendant={open && active >= 0 ? id + active : undefined} value={value}
+      onFocus={() => setOpen(true)} onClick={() => setOpen(true)} onBlur={() => setOpen(false)}
+      onChange={event => { onChange(event); setActive(-1); setOpen(true); }}
+      onKeyDown={event => {
+        if (event.key === 'Escape') { setOpen(false); return; }
+        if (open && event.key === 'Enter' && matches[active]) { event.preventDefault(); event.stopPropagation(); choose(matches[active]); }
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+          event.preventDefault(); setOpen(true);
+          const index = Math.min(matches.length - 1, Math.max(0, active + (event.key === 'ArrowDown' ? 1 : -1)));
+          setActive(index); document.getElementById(id + index)?.scrollIntoView({ block: 'nearest' });
+        }
+      }} />
+    {open && <ul id={id} role="listbox" aria-label={props.label} className="max-h-56 overflow-auto rounded border bg-surface">
+      {matches.map((item, index) => <li key={item} id={id + index} role="option" aria-selected={active === index}
+        className="cursor-pointer px-3 py-2 hover:bg-paper aria-selected:bg-paper"
+        onMouseDown={event => event.preventDefault()} onClick={() => choose(item)}>{item}</li>)}
+      {!matches.length && <li>No matching items</li>}
+    </ul>}
+  </div>;
 }
 
 function SavedConfirmation({ visit, onAnother }: { visit: ReceivingVisit; onAnother: () => void }) {

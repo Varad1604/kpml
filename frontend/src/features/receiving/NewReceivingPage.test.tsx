@@ -1,0 +1,47 @@
+// @vitest-environment jsdom
+import { afterEach, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { createMemoryRouter, RouterProvider } from 'react-router-dom';
+import { NewReceivingPage } from './NewReceivingPage';
+
+vi.mock('../../auth/AuthContext', () => ({ useAuth: () => ({ user: null }) }));
+const suppliers = Array.from({ length: 610 }, (_, i) => 'QA-R63-Supplier-' + i);
+vi.mock('../../api', () => ({ api: {
+  getReferenceData: async () => ({ suppliers, materials: ['QA-R63-Kraft'] }),
+  createVisit: async (values: object) => ({ ...values, id: 'QA-R63-visit', createdAt: new Date().toISOString() }),
+} }));
+afterEach(cleanup);
+
+async function openLoadStep() {
+  window.scrollTo = vi.fn();
+  render(<RouterProvider router={createMemoryRouter([{ path: '/', element: <NewReceivingPage /> }])} />);
+  fireEvent.change(screen.getByLabelText(/Gate Entry No/), { target: { value: 'QA-R63-GE' } });
+  fireEvent.change(screen.getByLabelText(/Vehicle No/), { target: { value: 'QA-R63-TRUCK' } });
+  expect(screen.getByRole('link', { name: 'Cancel' })).toBeTruthy();
+  fireEvent.click(screen.getByText('Next'));
+  return screen.findByRole('combobox', { name: /^Material/ });
+}
+
+it('starts with an empty material when the master has no default', async () => {
+  expect((await openLoadStep() as HTMLInputElement).value).toBe('');
+});
+
+it('selects from a large approved master and completes every wizard step', async () => {
+  const material = await openLoadStep();
+  expect(screen.getByRole('link', { name: 'Cancel' })).toBeTruthy();
+  const supplier = screen.getByRole('combobox', { name: /^Supplier/ });
+  fireEvent.focus(supplier);
+  expect(await screen.findByRole('option', { name: suppliers[0] })).toBeTruthy();
+  fireEvent.change(supplier, { target: { value: '609' } });
+  fireEvent.click(screen.getByRole('option', { name: suppliers[609] }));
+  fireEvent.focus(material);
+  fireEvent.click(screen.getByRole('option', { name: 'QA-R63-Kraft' }));
+  fireEvent.click(screen.getByText('Next'));
+  expect(screen.getByRole('link', { name: 'Cancel' })).toBeTruthy();
+  fireEvent.change(screen.getByLabelText(/Loaded truck weight/), { target: { value: '123' } });
+  fireEvent.change(screen.getByLabelText(/Reason for manual entry/), { target: { value: 'QA-R63-manual receipt' } });
+  fireEvent.click(screen.getByText('Next'));
+  expect(screen.getByRole('link', { name: 'Cancel' })).toBeTruthy();
+  fireEvent.click(screen.getByText('Save and send to QC'));
+  expect(await screen.findByText('Saved and sent to QC')).toBeTruthy();
+});
