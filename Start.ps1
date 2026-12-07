@@ -130,7 +130,13 @@ try {
             if ($ready) { break }
         } catch { Start-Sleep -Milliseconds 350 }
     }
-    if (-not $ready) { throw "The API did not become ready. Check $apiLog and $apiErrorLog." }
+    if (-not $ready) {
+        $loginRejected = Select-String -LiteralPath $apiLog -SimpleMatch 'code=18456' -Quiet
+        if ($loginRejected) {
+            throw "DataMan SQL Server rejected the login (18456). Ask the DataMan administrator to check the server error state for pravahax_readonly and verify access to KAYGAONNew24. See $apiLog."
+        }
+        throw "The API did not become ready. Check $apiLog and $apiErrorLog."
+    }
 
     Write-Host "API log: $apiLog"
     & $node (Join-Path $PSScriptRoot 'Serve.mjs') $WebPort $ApiPort

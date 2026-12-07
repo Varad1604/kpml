@@ -118,6 +118,45 @@ pub async fn init(pool: &PgPool, dataman_url: Option<&str>) -> Result<(), sqlx::
     Ok(())
 }
 
+// Credentials — percent-decode so URL-encoded special characters
+// (e.g. @, :, /, ?, #) produced by start-backend.ps1 escapeDataString
+// are recovered as the literal password before authentication.
+fn percent_decode(s: &str) -> Option<String> {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(s.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hi = match bytes[i + 1] {
+                b'0'..=b'9' => bytes[i + 1] - b'0',
+                b'a'..=b'f' => bytes[i + 1] - b'a' + 10,
+                b'A'..=b'F' => bytes[i + 1] - b'A' + 10,
+                _ => {
+                    out.push(b'%');
+                    i += 1;
+                    continue;
+                }
+            };
+            let lo = match bytes[i + 2] {
+                b'0'..=b'9' => bytes[i + 2] - b'0',
+                b'a'..=b'f' => bytes[i + 2] - b'a' + 10,
+                b'A'..=b'F' => bytes[i + 2] - b'A' + 10,
+                _ => {
+                    out.push(b'%');
+                    i += 1;
+                    continue;
+                }
+            };
+            out.push(hi * 16 + lo);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
 /// Build a Tiberius `Config` from a `mssql://` URL (read-only DataMan).
 ///
 /// URL format: `mssql://user:password@host:port/database?encrypt=disable`
@@ -135,45 +174,6 @@ pub fn build_dataman_config(url: &str) -> Option<(Config, String)> {
         ("", clean)
     };
 
-    // Credentials — percent-decode so URL-encoded special characters
-    // (e.g. @, :, /, ?, #) produced by start-backend.ps1 escapeDataString
-    // are recovered as the literal password before authentication.
-    fn percent_decode(s: &str) -> String {
-        let bytes = s.as_bytes();
-        let mut out = String::with_capacity(s.len());
-        let mut i = 0;
-        while i < bytes.len() {
-            if bytes[i] == b'%' && i + 2 < bytes.len() {
-                let hi = match bytes[i + 1] {
-                    b'0'..=b'9' => bytes[i + 1] - b'0',
-                    b'a'..=b'f' => bytes[i + 1] - b'a' + 10,
-                    b'A'..=b'F' => bytes[i + 1] - b'A' + 10,
-                    _ => {
-                        out.push('%');
-                        i += 1;
-                        continue;
-                    }
-                };
-                let lo = match bytes[i + 2] {
-                    b'0'..=b'9' => bytes[i + 2] - b'0',
-                    b'a'..=b'f' => bytes[i + 2] - b'a' + 10,
-                    b'A'..=b'F' => bytes[i + 2] - b'A' + 10,
-                    _ => {
-                        out.push('%');
-                        i += 1;
-                        continue;
-                    }
-                };
-                out.push((hi * 16 + lo) as char);
-                i += 3;
-            } else {
-                out.push(bytes[i] as char);
-                i += 1;
-            }
-        }
-        out
-    }
-
     if !cred_part.is_empty() {
         let (user, pass) = if let Some(colon_idx) = cred_part.find(':') {
             (cred_part[..colon_idx].to_string(), cred_part[colon_idx + 1..].to_string())
@@ -181,8 +181,8 @@ pub fn build_dataman_config(url: &str) -> Option<(Config, String)> {
             (cred_part.to_string(), String::new())
         };
         config.authentication(AuthMethod::sql_server(
-            &percent_decode(&user),
-            &percent_decode(&pass),
+            &percent_decode(&user)?,
+            &percent_decode(&pass)?,
         ));
     } else {
         config.authentication(AuthMethod::sql_server("", ""));
@@ -295,4 +295,16 @@ pub async fn init_dataman(dataman_url: &str) -> Option<ErpRepo> {
         last_err.unwrap_or_default()
     );
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::percent_decode;
+
+    #[test]
+    fn dataman_credentials_preserve_utf8_and_reserved_characters() {
+        assert_eq!(percent_decode("P%C3%A4ss%40word%3A%25%2B").as_deref(), Some("P\u{00e4}ss@word:%+"));
+        assert_eq!(percent_decode("A%G0%").as_deref(), Some("A%G0%"));
+        assert_eq!(percent_decode("%FF"), None);
+    }
 }
