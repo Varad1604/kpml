@@ -37,6 +37,7 @@ async fn fake_scanner() -> std::io::Result<std::net::SocketAddr> {
 }
 
 pub(crate) async fn server_for(pool: &PgPool, root: &std::path::Path) -> Result<TestServer, Box<dyn std::error::Error>> {
+    tokio::fs::create_dir_all(root).await?;
     let scanner = fake_scanner().await?;
     let state = Arc::new(AppState {
         package_allows_handwritten_grn: false,
@@ -154,7 +155,7 @@ async fn r9_1_upload_limit_is_10_mb(pool: PgPool) -> Result<(), Box<dyn std::err
         let package = seed_package(&pool).await?;
         let res = upload(&server, &cookie, package, &pdf_of_size(size)).await;
         assert!(res.status_code().is_success(), "{size} bytes: {} {}", res.status_code(), res.text());
-        let stored: i64 = sqlx::query_scalar("SELECT size_bytes FROM document_files WHERE package_id=$1").bind(package).fetch_one(&pool).await?;
+        let stored: i32 = sqlx::query_scalar("SELECT size_bytes FROM document_files WHERE package_id=$1").bind(package).fetch_one(&pool).await?;
         assert_eq!(stored as usize, size);
     }
     let package = seed_package(&pool).await?;
