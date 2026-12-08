@@ -1586,6 +1586,23 @@ async fn record_open_plate_override(
     Ok(())
 }
 
+/// Round 10 R8-1: a GRN No. is typed in plain ASCII. A non-ASCII character (zero-width space,
+/// full-width letter, en dash, ...) could make two GRNs look the same on paper and different to
+/// the system, so it is refused rather than stripped. A GRN with no letter or digit is refused
+/// too, because it has nothing to compare on (see kpmpl_domain::grn_key).
+fn check_grn_text(field: &str, raw: &str) -> Result<(), ApiError> {
+    if !raw.is_ascii() {
+        return Err(accounting_field_error(
+            field,
+            "Type the GRN No. with plain letters A-Z, digits 0-9 and - / . only. Hidden, full-width or special characters (such as a long dash) are not allowed.",
+        ));
+    }
+    if kpmpl_domain::grn_key(raw).is_none() {
+        return Err(accounting_field_error(field, "A GRN No. must contain letters or digits."));
+    }
+    Ok(())
+}
+
 /// R8-1: the official GRN is unique per financial year. Returns the 409 naming the other truck.
 async fn check_grn_unique(
     tx: &mut sqlx::PgConnection,
@@ -2321,6 +2338,10 @@ pub async fn record_grn(
             if reference.is_empty() {
                 return err(accounting_field_error("officialGrnRef", "Enter the official GRN reference."));
             }
+            // Round 10 R8-1: plain ASCII only, and something left to compare on.
+            if let Err(error) = check_grn_text("officialGrnRef", &official_grn_ref) {
+                return err(error);
+            }
             // R4-G5: for a DataMan truck the GRN No. must be the one DataMan holds (read-only check).
             let gate_ref: String = visit.get("official_gate_entry_ref");
             if crate::dataman_checks::is_dataman_gate_ref(&gate_ref) {
@@ -2332,7 +2353,7 @@ pub async fn record_grn(
                     return err(error);
                 }
             }
-            // R8-1: unique per financial year after trim, space-collapse and case-folding.
+            // R8-1: unique per financial year, compared on letters and digits only (O read as 0).
             let fy: i32 = visit.try_get("grn_fy").unwrap_or_else(|_| kpmpl_domain::financial_year(now));
             if let Err(error) = check_grn_unique(&mut tx, id_uuid, fy, reference).await {
                 return err(error);

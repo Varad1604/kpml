@@ -488,3 +488,6 @@ mod r9_batch1_test;
 #[cfg(test)]
 #[path = "r9_batch2_test.rs"]
 mod r9_batch2_test;
+#[cfg(test)]
+#[path = "r10_grn_test.rs"]
+mod r10_grn_test;

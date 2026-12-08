@@ -7,17 +7,55 @@
 
 use chrono::{DateTime, Datelike, Duration, Utc};
 
-/// R8-1: the comparison key of an official GRN number: ASCII whitespace trimmed, inner runs
-/// collapsed to one space, ASCII letters lower-cased. `None` when nothing is left.
+/// R8-1 (Round 10): the comparison key of a GRN number (official or handwritten).
+///
+/// 1. ASCII letters are upper-cased.
+/// 2. Only `A`-`Z` and `0`-`9` are kept: dashes, spaces, slashes, dots, underscores, any other
+///    ASCII punctuation and any non-ASCII character are removed.
+/// 3. The letter `O` becomes the digit `0` everywhere (`I` and `S` are kept as letters).
+///
+/// `None` when nothing is left. The API refuses a GRN with a non-ASCII character (422) before
+/// it gets here, so stripping non-ASCII only matters for values that bypass the API.
 pub fn grn_key(raw: &str) -> Option<String> {
-    let key = raw
-        .split(|c: char| c.is_ascii_whitespace())
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_ascii_lowercase();
+    let key: String = raw
+        .bytes()
+        .filter(u8::is_ascii_alphanumeric)
+        .map(|b| match b.to_ascii_uppercase() {
+            b'O' => '0',
+            other => char::from(other),
+        })
+        .collect();
     (!key.is_empty()).then_some(key)
 }
+
+/// Round 10 R8-1: reference inputs and their GRN keys. The unit test below checks `grn_key`
+/// against it and the database test (kpmpl-api r10_grn_test.rs) checks the SQL function
+/// `kpmpl_grn_key` against it, so the two stay identical.
+pub const GRN_KEY_TABLE: &[(&str, Option<&str>)] = &[
+    ("QA-R10-G-DDD7", Some("QAR10GDDD7")),
+    ("QAR10GDDD7", Some("QAR10GDDD7")),
+    ("QA R10 G DDD7", Some("QAR10GDDD7")),
+    ("QA/R10/G/DDD7", Some("QAR10GDDD7")),
+    ("QA_R10_G_DDD7", Some("QAR10GDDD7")),
+    ("QA.R10.G.DDD7", Some("QAR10GDDD7")),
+    ("QA-R1O-G-DDD7", Some("QAR10GDDD7")),
+    ("qa-r1o-g-ddd7", Some("QAR10GDDD7")),
+    ("QA-R10-G-\u{200b}DDD7", Some("QAR10GDDD7")),
+    ("\u{ff31}A-R10-G-DDD7", Some("AR10GDDD7")),
+    ("QA\u{2013}R10\u{2013}G\u{2013}DDD7", Some("QAR10GDDD7")),
+    (" QA-GRN-1 ", Some("QAGRN1")),
+    ("\tGRN  12 \r\n 34", Some("GRN1234")),
+    ("GRN 1234", Some("GRN1234")),
+    ("PO-OO1", Some("P0001")),
+    ("I-1 S-5", Some("I1S5")),
+    ("a!b@c#1$2%3^&*()+=[]{};:'\",<>?`~|\\", Some("ABC123")),
+    ("HW/24/017", Some("HW24017")),
+    ("", None),
+    ("   ", None),
+    ("-./_", None),
+    ("\u{200b}", None),
+    ("\u{ff11}\u{ff12}", None),
+];
 
 /// R8-1: the Indian financial year (April to March, IST) a moment falls in, named by the
 /// calendar year it starts in: 2026 is FY 2026-27.
@@ -126,17 +164,13 @@ mod tests {
     use chrono::TimeZone;
 
     #[test]
-    fn grn_key_trims_collapses_and_ignores_case() {
-        assert_eq!(grn_key("QA-GRN-1").as_deref(), Some("qa-grn-1"));
-        assert_eq!(grn_key("qa-grn-1"), grn_key("QA-GRN-1"));
-        assert_eq!(grn_key(" QA-GRN-1 "), grn_key("QA-GRN-1"));
-        assert_eq!(grn_key("\tQA-GRN-1\r\n"), grn_key("QA-GRN-1"));
-        assert_eq!(grn_key("GRN  12 \t 34").as_deref(), Some("grn 12 34"));
-        assert_eq!(grn_key("GRN 12 34"), grn_key("grn   12   34"));
+    fn grn_key_keeps_a_z_0_9_and_maps_o_to_zero() {
+        for (raw, key) in GRN_KEY_TABLE {
+            assert_eq!(grn_key(raw).as_deref(), *key, "{raw:?}");
+        }
         assert_ne!(grn_key("QA-GRN-1"), grn_key("QA-GRN-11"));
-        assert_ne!(grn_key("GRN 1234"), grn_key("GRN1234"), "inner spaces are collapsed, not removed");
-        assert_eq!(grn_key(""), None);
-        assert_eq!(grn_key("   \t "), None);
+        assert_ne!(grn_key("GRN-I1"), grn_key("GRN-11"), "I is not mapped to 1");
+        assert_ne!(grn_key("GRN-S5"), grn_key("GRN-55"), "S is not mapped to 5");
     }
 
     #[test]
