@@ -675,3 +675,7 @@ G2 verification: Rust 51, Vitest 215, TypeScript clean. Files: supplier migratio
 ## G3 · Visit journey actor labels
 
 TruckTracker rendered stored actor names directly. Journey rows, tooltips and return details now use the central history labels. Timeline.test.tsx renders VisitDetailPage and expands its history. It failed on erp_automation before the fix. Rust 51, Vitest 216, TypeScript clean.
+
+## G4 · Above-limit QC acceptance
+
+The acceptance guard returned a generic forbidden error and the decision card filtered out both acceptance choices. handlers.rs now returns ABOVE_LIMIT_NEEDS_PLANT_HEAD with the specific 403 message. QcDecision.tsx keeps the choices visible and disabled for non-Plant Head reviewers. QcDecision.test.tsx reproduced the missing buttons and checks that rejection and return remain enabled. The Rust role test checks the code, message and status. Rust 51, Vitest 217, TypeScript clean.

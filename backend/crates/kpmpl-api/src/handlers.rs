@@ -3661,6 +3661,12 @@ mod finding_tests {
         for role in ROLE_MATRIX.as_ref().unwrap().roles.keys() {
             let user = User { id: "QA-R63-user".into(), username: "QA-R63-user".into(), display_name: "QA-R63-user".into(),
                 roles_json: json!([role]).to_string(), active: true, synthetic: true, must_change_password: None };
+            if role == "qc_manager" {
+                let error = check_qc_acceptance(&user,true,true).unwrap_err();
+                assert_eq!(error.status, 403);
+                assert_eq!(error.code, "ABOVE_LIMIT_NEEDS_PLANT_HEAD");
+                assert_eq!(error.message, "This load is above the limit. Plant Head must accept it.");
+            }
             for outcome in ["accepted", "accepted_with_deduction", "returned", "rejected"] {
                 for above in [false,true] {
                     let allowed = authorize(&user,"qc.decide").is_ok() && (!outcome.starts_with("accepted") || check_qc_acceptance(&user,above,true).is_ok());
@@ -5595,7 +5601,9 @@ pub struct QcLimits {
 
 fn check_qc_acceptance(user: &User, above: bool, reason_ok: bool) -> Result<(), ApiError> {
     if above {
-        if !user.roles().iter().any(|role| role == "plant_head") { return Err(forbidden()); }
+        if !user.roles().iter().any(|role| role == "plant_head") {
+            return Err(ApiError::new("ABOVE_LIMIT_NEEDS_PLANT_HEAD", "This load is above the limit. Plant Head must accept it.", 403));
+        }
         if !reason_ok { return Err(accounting_field_error("reason", "Enter a reason of 10 to 500 characters for above-limit acceptance.")); }
     }
     Ok(())

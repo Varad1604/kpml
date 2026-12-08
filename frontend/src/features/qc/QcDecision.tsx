@@ -81,12 +81,13 @@ export function QcDecisionCard({ visit, inspection, onDecided, onReload }: { vis
               ),
             };
           })} />}
-          {anyAbove && <p className="mb-3 text-[15px] text-problem">A reading is above the limit. Only the Plant Head can accept this load, with a reason.</p>}
+          {anyAbove && <p id="above-limit-rule" className="mb-3 text-[15px] text-problem">This load is above the limit. Plant Head must accept it.</p>}
           <div className="grid gap-3 sm:grid-cols-2">
-            {decisionOutcomes.filter((o) => !(anyAbove && !plantHead && o.key.startsWith('accepted'))).map((o) => {
+            {decisionOutcomes.map((o) => {
               const Icon = o.icon;
               return (
-                <button key={o.key} type="button" onClick={() => { setPick(o.key); setReason(defaultReason(o.key)); setErr(undefined); w.setError(null); setStep(1); }}
+                <button key={o.key} type="button" disabled={anyAbove && !plantHead && o.key.startsWith('accepted')}
+                  aria-describedby={anyAbove && !plantHead && o.key.startsWith('accepted') ? 'above-limit-rule' : undefined} onClick={() => { setPick(o.key); setReason(defaultReason(o.key)); setErr(undefined); w.setError(null); setStep(1); }}
                   className={cn('flex min-h-[96px] items-start gap-4 rounded-xl border-2 bg-surface p-4 text-left transition hover:shadow-md', o.tone, pick === o.key && 'ring-2 ring-brand-600')}>
                   <Icon aria-hidden size={30} strokeWidth={1.75} className="mt-0.5 shrink-0" />
                   <span className="flex flex-col gap-1">
