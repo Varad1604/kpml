@@ -14,6 +14,59 @@ pub fn is_dataman_gate_ref(reference: &str) -> bool {
     reference.trim().get(..7).is_some_and(|p| p.eq_ignore_ascii_case("DHOGate"))
 }
 
+/// R8-2: "DH0Gate", "DHOGATE", "DHOGa1e"-style text: the DataMan gate prefix
+/// once 0->O and 1->I are folded, but not the real "DHOGate" prefix.
+pub fn is_dataman_lookalike(reference: &str) -> bool {
+    let head: String = reference.trim().chars().take(7).collect();
+    if head.chars().count() < 7 || head.eq_ignore_ascii_case("DHOGate") {
+        return false;
+    }
+    let folded: String = head.chars().map(|c| match c { '0' => 'O', '1' => 'I', c => c.to_ascii_uppercase() }).collect();
+    folded == "DHOGATE" || folded == "DHOGAIE"
+}
+
+/// R8-2: a DataMan reference typed by staff (milestone voucher / approval No.).
+/// At least 6 characters, starts with a letter or digit (never = + - @ or a
+/// tab, so it can't become a spreadsheet formula), only letters, digits,
+/// spaces and / _ . - # ( ), at least 3 digits (every DataMan number has a
+/// numeric series), and never a near-miss of a DataMan gate entry.
+pub fn manual_ref_check(field: &str, raw: &str) -> Result<String, ApiError> {
+    let fail = |message: &str| {
+        let mut error = ApiError::new("VALIDATION_FAILED", message, 422);
+        error.fields = Some(std::collections::HashMap::from([(field.to_string(), message.to_string())]));
+        error
+    };
+    if raw.starts_with(['=', '+', '-', '@', '\t', '\r', '\n']) {
+        return Err(fail("The DataMan reference can't start with = + - @ or a tab."));
+    }
+    let text = raw.trim();
+    if text.starts_with(['=', '+', '-', '@']) {
+        return Err(fail("The DataMan reference can't start with = + - @ or a tab."));
+    }
+    let len = text.chars().count();
+    if len < 6 || len > 40 {
+        return Err(fail("Enter the DataMan reference as shown in DataMan (6 to 40 characters)."));
+    }
+    if !text.chars().all(|c| c.is_ascii_alphanumeric() || " /_.-#()".contains(c)) {
+        return Err(fail("Use only letters, digits, spaces and / _ . - # ( )."));
+    }
+    if !text.starts_with(|c: char| c.is_ascii_alphanumeric()) || text.chars().filter(char::is_ascii_digit).count() < 3 {
+        return Err(fail("This doesn't look like a DataMan reference. Copy the number exactly as DataMan shows it."));
+    }
+    if is_dataman_lookalike(text) {
+        return Err(lookalike_error(field));
+    }
+    Ok(text.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
+/// R8-2: DataMan never issues "DH0Gate..." (zero) or "DHOGa1e..."; such text is a typo.
+pub fn lookalike_error(field: &str) -> ApiError {
+    let message = "This looks like a DataMan Gate Entry No. but isn't one. DataMan numbers start with DHOGate (letter O). Copy it from DataMan.";
+    let mut error = ApiError::new("DATAMAN_NOT_FOUND", message, 422);
+    error.fields = Some(std::collections::HashMap::from([(field.to_string(), message.to_string())]));
+    error
+}
+
 fn squash(value: &str) -> String {
     value.split_whitespace().collect::<Vec<_>>().join(" ").to_ascii_uppercase()
 }
@@ -90,6 +143,21 @@ mod tests {
         assert!(is_dataman_gate_ref(" dhogate 2026 1"));
         assert!(!is_dataman_gate_ref("QA-TEST-R5-1"));
         assert!(!is_dataman_gate_ref("DHO"));
+    }
+
+    #[test]
+    fn r8_2_manual_refs() {
+        for bad in ["x", "y", "1", "80 x A", "@SUM(1)", "+cmd", "-2+3", "=2+2", "DH0Gate 2026 9999",
+            "\tPV/2026/123", "dh0gate 2026 77", "DH0GATE 2026 1", "DHOGa1e 2026 12"] {
+            assert!(manual_ref_check("dataManRef", bad).is_err(), "{bad:?} must be refused");
+        }
+        let lookalike = manual_ref_check("dataManRef", "DH0Gate 2026 9999").err().map(|e| (e.code, e.status));
+        assert_eq!(lookalike, Some(("DATAMAN_NOT_FOUND".to_string(), 422)));
+        for good in ["PV/2026/1234", "GRN 2026 0042", "DHOGate  2026    6737", "KG-PH-00123"] {
+            assert!(manual_ref_check("dataManRef", good).is_ok(), "{good:?} must be accepted");
+        }
+        assert!(is_dataman_lookalike("DH0Gate 2026 9999") && is_dataman_lookalike("dh0gate 1"));
+        assert!(!is_dataman_lookalike("DHOGate 2026 9999") && !is_dataman_lookalike("QA-TEST-1"));
     }
 
     #[test]

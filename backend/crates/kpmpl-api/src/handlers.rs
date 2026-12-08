@@ -1249,6 +1249,11 @@ pub async fn create_visit(
     // Zero typing: when DataMan holds this gate entry its values win over anything sent.
     // R4-G6: a DataMan gate entry is only confirmed after a successful read-only DataMan
     // check; if DataMan can't be read the write is refused (503), never saved unchecked.
+    // R8-2: "DH0Gate ..." (zero for O, 1 for I) is never a DataMan number: refuse it
+    // instead of saving it as a manual entry that skips the DataMan check.
+    if crate::dataman_checks::is_dataman_lookalike(&input.official_gate_entry_ref) {
+        return err(crate::dataman_checks::lookalike_error("officialGateEntryRef"));
+    }
     let gate_lookup = dataman_gate_prefill(&state, &input.official_gate_entry_ref).await;
     let checked = match crate::dataman_checks::gate_entry_check(&input.official_gate_entry_ref, gate_lookup) {
         Ok(found) => found,
@@ -5236,14 +5241,22 @@ pub async fn record_erp_milestone(
         match input.data_man_ref.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             None if input.milestone_type == "final_posting" => None,
             None => return err(accounting_field_error("dataManRef", "Enter the DataMan reference.")),
-            Some(text) => {
-                if let Err(message) = clean_text(text, 1, 40, true) {
-                    return err(accounting_field_error("dataManRef", &message));
+            Some(_) => {
+                // R8-2: format, formula-prefix and DataMan look-alike checks (422).
+                let raw = input.data_man_ref.as_deref().unwrap_or_default();
+                let text = match crate::dataman_checks::manual_ref_check("dataManRef", raw) {
+                    Ok(text) => text,
+                    Err(error) => return err(error),
+                };
+                // A DataMan gate-entry number given as the reference must exist in DataMan.
+                if crate::dataman_checks::is_dataman_gate_ref(&text) {
+                    let lookup = dataman_gate_prefill(&state, &text).await;
+                    if let Err(mut error) = crate::dataman_checks::gate_entry_check(&text, lookup) {
+                        error.fields = Some(HashMap::from([("dataManRef".to_string(), error.message.clone())]));
+                        return err(error);
+                    }
                 }
-                if !text.chars().all(|c| c.is_alphanumeric() || " /_.-#()".contains(c)) {
-                    return err(accounting_field_error("dataManRef", "Use only letters, digits, spaces and / _ . - # ( )."));
-                }
-                Some(text.to_string())
+                Some(text)
             }
         }
     };

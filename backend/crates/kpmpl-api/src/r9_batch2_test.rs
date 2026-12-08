@@ -193,3 +193,45 @@ async fn s7_3_file_download_follows_package_rule(pool: PgPool) -> Result<(), Box
     let _ = tokio::fs::remove_dir_all(root).await;
     Ok(())
 }
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore = "requires disposable PostgreSQL"]
+async fn r8_2_manual_dataman_refs_are_validated(pool: PgPool) -> Result<(), Box<dyn std::error::Error>> {
+    let root = std::env::temp_dir().join(format!("kpmpl-r8-2-{}", Uuid::now_v7()));
+    let server = server_for(&pool, &root).await?;
+    let ho = login_as(&server, &pool, "qa-r8-2-ho", "ho").await?;
+    let package: Uuid = sqlx::query_scalar("INSERT INTO document_packages (package_ref,supplier_display_name,created_by,status) VALUES ($1,'Supplier','fixture','under_ho_review') RETURNING id")
+        .bind(Uuid::now_v7().to_string()).fetch_one(&pool).await?;
+    let record = |reference: &str| {
+        server.post(&format!("/api/v1/head-office/cases/{package}/erp-milestones"))
+            .add_header("cookie", &ho).add_header("x-requested-with", "kpmpl-web")
+            .add_header("idempotency-key", Uuid::now_v7().to_string()).add_header("if-match", "1")
+            .json(&json!({"type": "purchase_voucher", "action": "confirm", "dataManRef": reference, "verifiedInDataManByStaff": true}))
+    };
+    for bad in ["x", "y", "1", "80 x A", "@SUM(1)", "+cmd", "-2+3", "=2+2", "DH0Gate 2026 9999", "\tPV/2026/1234", "DHOGa1e 2026 12"] {
+        let res = record(bad).await;
+        res.assert_status(StatusCode::UNPROCESSABLE_ENTITY);
+        let body = res.json::<Value>();
+        assert!(body["error"]["fields"]["dataManRef"].is_string(), "{bad:?}: {body}");
+    }
+    let stored: i64 = sqlx::query_scalar("SELECT count(*) FROM erp_milestones WHERE package_id=$1 AND status='confirmed'").bind(package).fetch_one(&pool).await?;
+    assert_eq!(stored, 0, "no refused reference is saved");
+    // A well-formed voucher No. passes the reference check (later business rules may still apply).
+    let ok = record("PV/2026/1234").await;
+    assert!(ok.json::<Value>()["error"]["fields"]["dataManRef"].is_null(), "{}", ok.text());
+
+    // Gate entry: a DataMan look-alike can't be saved as a "manual" entry.
+    sqlx::query("INSERT INTO master_items (kind,value,approved,source,approved_by) VALUES ('supplier','QA-R8 supplier',true,'admin','QA-R8 test')").execute(&pool).await?;
+    let gate = login_as(&server, &pool, "qa-r8-2-gate", "gate").await?;
+    for gate_ref in ["DH0Gate 2026 9999", "dh0gate  2026  9999", "DHOGa1e 2026 9999"] {
+        let res = server.post("/api/v1/receiving-visits")
+            .add_header("cookie", &gate).add_header("x-requested-with", "kpmpl-web")
+            .add_header("idempotency-key", Uuid::now_v7().to_string())
+            .json(&json!({"officialGateEntryRef": gate_ref, "vehicleNumber": "MH20QA8202", "supplierDisplayName": "QA-R8 supplier",
+                "materialDisplayName": "WASTE KRAFT", "grossWeight": {"value": "21000", "unit": "kg"}, "notes": "QA-R8 manual test truck"})).await;
+        res.assert_status(StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(res.json::<Value>()["error"]["code"], "DATAMAN_NOT_FOUND", "{gate_ref:?}");
+    }
+    let _ = tokio::fs::remove_dir_all(root).await;
+    Ok(())
+}
