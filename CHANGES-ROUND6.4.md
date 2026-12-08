@@ -608,3 +608,66 @@ Read-only PostgreSQL snapshot on 8 December 2026, grouped by the original materi
 | solt (khada mith) | 1 | No approval |
 
 G1 verification: the wizard regression failed on the missing note before implementation, then passed through save. The database route test covers seeded picker names and manual UNKNOWN_MASTER. Rust 50, Vitest 215, TypeScript clean. Files include the raw-grade migration, handlers and role route tests, receiving wizard and tests, Admin master screen, navigation and HTTP adapter.
+
+## G2 · Supplier approval
+
+The baseline migration approved every supplier. The additive supplier migration replaces baseline approvals using sync-created visits with an approved raw material and an arrival in the preceding 365 days. Existing named Admin approvals and inactive records are preserved. The same approved-master function serves manual validation and the picker. DataMan-confirmed entries retain their bypass. The database regression reproduces an engineering vendor and a stale supplier appearing in the picker, and checks both are excluded while NOORANI TRADERS remains.
+
+### Qualifying suppliers at inventory time
+
+| Supplier | Raw-material deliveries |
+| --- | ---: |
+| AKANKSHA PACKS- CREDITORS | 7 |
+| AKANKSHA PLAST-N-PRINT PVT LTD- CRS | 6 |
+| AKASHDEEP TRADERS | 568 |
+| ALIGN COMPONENTS PVT. LTD. (BUII) CR. | 1 |
+| AMASHA LIMITED | 31 |
+| ANAS ENTERPRISES | 6 |
+| BINDAL TRADING | 81 |
+| BVJ BOARD MILL | 2 |
+| CELLMARK INC | 9 |
+| CELLMARK NETHERLANDS BV | 55 |
+| CIPARO BV | 90 |
+| CONAPI | 20 |
+| CVB ECOLOGISTICS | 10 |
+| DISHIKA ENTERPRISES | 9 |
+| ECO TRADE | 9 |
+| ECOGREEN KRAFT PACK PVT LTD- CRS | 1 |
+| GERIAL CONSULTADORIA ENGENHARIA REP PORTUGAL | 22 |
+| GP HARMON RECYCLING LLC | 31 |
+| GREENPACK INDUSTRIES - Creditors | 5 |
+| JRD SCRAPTOR INDUSTRIES | 126 |
+| KACCHI SCRAP MERCHANT | 13 |
+| LCI-LAVORAZIONE CARTA RICICLATA ITALIANA | 20 |
+| MAHESHWARI AGENCY | 6 |
+| MELOSCH EXPORT SRL (ITALY) | 15 |
+| METRO PAPERS | 2 |
+| Mariya Enterprises | 65 |
+| NOORANI PAPERS | 2 |
+| NOORANI TRADERS | 37 |
+| OCEAN LINE FZE | 10 |
+| P J TRADING COMPANY | 76 |
+| PAACK IN INDIA | 37 |
+| PATEL ENTERPRISES | 87 |
+| PAWAN PUTRA ENTERPRISES | 23 |
+| RAJA AND CO | 2 |
+| RECYCLING UK LTD | 10 |
+| RITWIK ENTERPRISES | 129 |
+| S A ENTERPRISES | 21 |
+| S A ENTERPRISES - NEW | 13 |
+| SAHYADRI STARCH & INDUSTRIES PRIVATE LIMITED | 1 |
+| SALIK ENTERPRISES | 30 |
+| SANSTAR LIMITED | 6 |
+| SHRI BALAJI ASSOCIATES | 5 |
+| SIMRAN INTERNATIONAL GENERAL TRADING LLC | 12 |
+| Shree Umiya Traders | 19 |
+| TABIEA GENERAL TRADING LLC | 10 |
+| TINO TONS BV | 10 |
+| TREVISAN S.P.A. | 55 |
+| VEDANT PACKERS PVT LTD - CRS | 1 |
+| VENKATESHWARA PAPERS PVT. LTD. | 38 |
+| Vijay Traders- CRS | 263 |
+| WM RECYCLE AMERICA LLC | 39 |
+| XL PAPER CORE LLP | 6 |
+
+G2 verification: Rust 51, Vitest 215, TypeScript clean. Files: supplier migration and role_routes_test.rs.

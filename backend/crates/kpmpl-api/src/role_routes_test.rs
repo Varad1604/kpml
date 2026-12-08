@@ -1414,3 +1414,21 @@ async fn audited_write_role_matrix(pool: PgPool) -> Result<(), Box<dyn std::erro
     tokio::fs::remove_dir(document_root).await?;
     Ok(())
 }
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore = "requires disposable PostgreSQL"]
+async fn supplier_seed_uses_recent_raw_deliveries(pool: PgPool) -> sqlx::Result<()> {
+    sqlx::query("INSERT INTO receiving_visits
+        (official_gate_entry_ref, vehicle_number, supplier_display_name, material_display_name, created_by, arrived_at)
+        VALUES ('QA-R64-raw','QA-R64','NOORANI TRADERS','WASTE KRAFT','erp_automation',now()),
+               ('QA-R64-spare','QA-R64','SHREEJEE BEARINGS','BEARING','erp_automation',now()),
+               ('QA-R64-old','QA-R64','QA-R64-old supplier','WASTE KRAFT','erp_automation',now()-interval '366 days')")
+        .execute(&pool).await?;
+    sqlx::query("UPDATE master_items SET approved=true, approved_by='baseline' WHERE kind='supplier'")
+        .execute(&pool).await?;
+    sqlx::raw_sql(include_str!("../../../migrations/20261208000002_raw_material_suppliers.sql")).execute(&pool).await?;
+    let picker = super::handlers::approved_master_values(&pool, "supplier").await.unwrap();
+    assert!(picker.iter().any(|v| v == "NOORANI TRADERS"));
+    assert!(!picker.iter().any(|v| v == "SHREEJEE BEARINGS" || v == "QA-R64-old supplier"));
+    Ok(())
+}
