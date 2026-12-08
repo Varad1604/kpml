@@ -1,0 +1,173 @@
+# KPMPL Gate-to-Bill: edge config (Caddy 2.8+). See DEPLOY.md.
+#
+# BUILD: `rate_limit` is NOT in stock Caddy. Build it with xcaddy (Go 1.22+):
+#   go install github.com/caddyserver/xcaddy/cmd/xcaddy@latest
+#   $env:GOOS='windows'; $env:GOARCH='amd64'
+#   xcaddy build --with github.com/mholt/caddy-ratelimit --output C:\caddy\caddy.exe
+# Or download a build with that plugin from https://caddyserver.com/download.
+# Check:   C:\caddy\caddy.exe list-modules | findstr rate_limit
+# Validate: C:\caddy\caddy.exe validate --config C:\caddy\Caddyfile --adapter caddyfile
+#
+# Upstreams (same defaults as Start.ps1):
+#   127.0.0.1:3014  Rust API (BIND_ADDR). /api/* goes here DIRECTLY so the API
+#                   sees the real client IP in X-Forwarded-For. Serve.mjs would
+#                   replace it with 127.0.0.1 and per-IP limits in the app would stop working.
+#   127.0.0.1:5180  Serve.mjs (built SPA from frontend/dist, plus its CSP for HTML).
+# Firewall: only 80/443 open inbound. Block 5180 and 3014 from the LAN, because
+# Serve.mjs listens on 0.0.0.0.
+{
+	email it-admin@kpmpl.example.in # ACME account / expiry notices. Change this.
+	order rate_limit before basic_auth
+	servers {
+		timeouts {
+			read_header 15s
+			read_body 120s # 10 MB over a slow plant link
+			idle 2m
+		}
+	}
+	log {
+		output file C:\caddy\logs\caddy.log {
+			roll_size 20MiB
+			roll_keep 10
+		}
+	}
+}
+
+(kpmpl_app) {
+	encode zstd gzip
+
+	# ---- Body size (R9-1) ----
+	# The API rejects FILES over MAX_UPLOAD_MB=10 (10 MiB) with "File is larger than 10 MB."
+	# Its transport cap is 10 MiB + 1 MiB of multipart headroom. Caddy uses the same 11 MiB
+	# cap so a 9.9 MB file passes and the API, not Caddy, writes the 413 message.
+	# Do not set this lower than the API's cap, because that caused the bare 413 in R9-1.
+	request_body {
+		max_size 11MiB
+	}
+
+	# ---- Per-IP rate limits at the edge (S7-7) -> 429 + Retry-After ----
+	# Every zone whose matcher fits is applied. The key is the client IP.
+	# Behind a site-to-site VPN that NATs the plant to one address, every user
+	# shares one key. In that case raise the limits or turn off NAT on the tunnel.
+	rate_limit {
+		zone general {
+			key {remote_host}
+			events 300
+			window 1m
+		}
+		zone api_burst {
+			match {
+				path /api/*
+			}
+			key {remote_host}
+			events 60
+			window 10s
+		}
+		zone unauthenticated {
+			match {
+				path /api/v1/auth/login /api/v1/auth/logout /api/v1/health /api/v1/auth/change-password
+			}
+			key {remote_host}
+			events 20
+			window 1m
+		}
+		zone anonymous_api {
+			# /api requests with no cookie at all (scanners, scripts)
+			match {
+				path /api/*
+				header !Cookie
+			}
+			key {remote_host}
+			events 30
+			window 1m
+		}
+	}
+
+	# ---- Security headers ----
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "same-origin"
+		Cross-Origin-Opener-Policy "same-origin"
+		Cross-Origin-Resource-Policy "same-origin"
+		Permissions-Policy "accelerometer=(), autoplay=(), camera=(), display-capture=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=(), interest-cohort=()"
+		-Server
+		-X-Powered-By
+	}
+	# Serve.mjs sets the CSP on HTML responses. Caddy does not replace it.
+
+	# Routing is wrapped in `route` so it runs in the written order. Caddy
+	# otherwise sorts `handle` ahead of `respond`, and TRACE would reach the upstreams.
+	route {
+		# ---- Block TRACE/TRACK ----
+		@trace method TRACE TRACK
+		respond @trace 405
+
+		# ---- API: direct to the Rust service ----
+		handle /api/* {
+			reverse_proxy 127.0.0.1:3014 {
+				# Caddy sets X-Forwarded-For to the client IP and drops values sent by untrusted clients.
+				header_up Forwarded "proto=https"
+				header_up -X-Original-Path
+				# The API ignores X-Original-Path from clients and stamps it itself (main.rs).
+				# Forwarded: proto=https makes the API issue the Secure __Host- session cookie.
+				transport http {
+					dial_timeout 5s
+					response_header_timeout 60s
+				}
+			}
+		}
+
+		# The API's root probes (/healthz, /readyz) are not under /api, so they are never
+		# proxied to the API. Monitor them on the host at http://127.0.0.1:3014/readyz.
+
+		# ---- SPA: Serve.mjs ----
+		handle {
+			reverse_proxy 127.0.0.1:5180 {
+				header_up X-Forwarded-Proto https
+			}
+		}
+	}	# end route
+
+	# ---- Friendly JSON for edge errors ----
+	# The rate_limit plugin sets Retry-After before it raises the 429. Check it with
+	# curl -i during the S7-7 burst test.
+	handle_errors 413 {
+		header Content-Type application/json
+		respond `{"error":{"code":"PAYLOAD_TOO_LARGE","message":"File is larger than 10 MB."}}` 413
+	}
+	handle_errors 429 {
+		header Content-Type application/json
+		respond `{"error":{"code":"RATE_LIMITED","message":"Too many requests. Wait a minute and try again."}}` 429
+	}
+	handle_errors 502 503 504 {
+		header Content-Type application/json
+		respond `{"error":{"code":"NETWORK_UNAVAILABLE","message":"The integration API is not reachable."}}` 502
+	}
+}
+
+# ===== A) Public DNS + real certificate (Let's Encrypt/ZeroSSL via ACME) =====
+# Needs an A record kpmpl.example.in -> this host's public IP and inbound 80/443
+# for the HTTP-01/TLS-ALPN challenge (or use a DNS-challenge plugin if 80/443
+# must stay closed).
+kpmpl.example.in {
+	import kpmpl_app
+}
+
+# ===== B) LAN-only, Caddy's internal CA (comment out A, uncomment B) =====
+# Clients must trust Caddy's root CA. Export it from
+#   %XDG_DATA_HOME%\caddy\pki\authorities\local\root.crt
+# and push it to the "Trusted Root Certification Authorities" store by GPO.
+# Use a DNS name the plant DNS resolves (e.g. kpmpl.plant.lan) and/or the fixed IP.
+#
+# kpmpl.plant.lan, 192.168.1.50 {
+# 	tls internal
+# 	import kpmpl_app
+# }
+#
+# Or a certificate issued by the company AD CS:
+# kpmpl.plant.lan {
+# 	tls C:\caddy\certs\kpmpl.crt C:\caddy\certs\kpmpl.key
+# 	import kpmpl_app
+# }

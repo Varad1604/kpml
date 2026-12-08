@@ -4272,6 +4272,14 @@ async fn lock_editable_package(
     editable_package_status(&status)
 }
 
+/// R9-1: one 413 for every "file too big" path, naming the real limit.
+fn file_too_large(max_upload_bytes: usize) -> ApiError {
+    let message = format!("File is larger than {} MB.", max_upload_bytes / (1024 * 1024));
+    let mut error = ApiError::new("PAYLOAD_TOO_LARGE", &message, 413);
+    error.fields = Some(HashMap::from([("file".to_string(), message)]));
+    error
+}
+
 /// POST /document-packages/{id}/files — multipart upload
 pub async fn attach_file(
     State(state): State<Arc<AppState>>,
@@ -4307,7 +4315,7 @@ pub async fn attach_file(
             Ok(Some(f)) => f,
             Ok(None) => break,
             Err(e) => {
-                if e.status() == StatusCode::PAYLOAD_TOO_LARGE { return err(ApiError::new("PAYLOAD_TOO_LARGE", "File is larger than 10 MB.", 413)); }
+                if e.status() == StatusCode::PAYLOAD_TOO_LARGE { return err(file_too_large(state.max_upload_bytes)); }
                 let mut fields = HashMap::new();
                 fields.insert("file".to_string(), "The upload could not be read. Try again.".to_string());
                 return err(validation("The upload could not be read.", fields));
@@ -4323,7 +4331,7 @@ pub async fn attach_file(
                 match field.bytes().await {
                     Ok(b) => file_data = b.to_vec(),
                     Err(e) => {
-                        if e.status() == StatusCode::PAYLOAD_TOO_LARGE { return err(ApiError::new("PAYLOAD_TOO_LARGE", "File is larger than 10 MB.", 413)); }
+                        if e.status() == StatusCode::PAYLOAD_TOO_LARGE { return err(file_too_large(state.max_upload_bytes)); }
                         let mut fields = HashMap::new();
                         fields.insert("file".to_string(), "The upload could not be read. Try again.".to_string());
                         return err(validation("The upload could not be read.", fields));
@@ -4335,9 +4343,7 @@ pub async fn attach_file(
     }
 
     if file_data.len() > state.max_upload_bytes {
-        let mut fields = HashMap::new();
-        fields.insert("file".to_string(), format!("File is larger than {} MB.", state.max_upload_bytes / (1024 * 1024)));
-        return err(validation("File is too large.", fields));
+        return err(file_too_large(state.max_upload_bytes));
     }
 
     if category.is_empty() || file_data.is_empty() {

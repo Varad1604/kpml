@@ -254,32 +254,10 @@ async fn run(shutdown: impl std::future::Future<Output = ()> + Send + 'static) -
         None => None,
     };
 
-    // Caddy 2 forwards /api/v1 only; the contract lives there exclusively.
-    // Liveness probes are also exposed at the root for the Windows service
-    // monitor. Body limit: largest PDF plus multipart overhead.
-    let body_limit = max_upload_bytes.saturating_add(1024 * 1024);
-    let mut app = Router::new()
-        .route("/healthz", get(handlers::healthz))
-        .route("/readyz", get(handlers::readyz))
-        .nest("/api/v1", guards::guarded_api_routes(state.clone()))
-        // V-10: the body limit sits inside json_errors so an oversize upload
-        // gets the JSON 413 ("File is larger than 10 MB."), never raw text.
-        .layer(RequestBodyLimitLayer::new(body_limit))
-        .layer(middleware::from_fn(guards::json_errors))
-        .layer(SetResponseHeaderLayer::if_not_present(
-            axum::http::header::X_CONTENT_TYPE_OPTIONS,
-            axum::http::HeaderValue::from_static("nosniff"),
-        ))
-        .layer(SetResponseHeaderLayer::if_not_present(
-            axum::http::header::CACHE_CONTROL,
-            axum::http::HeaderValue::from_static("no-store"),
-        ))
-        .layer(middleware::from_fn(request_logger))
-        .layer(middleware::from_fn(stamp_request_path));
+    let mut app = build_app(state, max_upload_bytes);
     if let Some(cors) = cors {
         app = app.layer(cors);
     }
-    let app = app.with_state(state);
 
     // Loopback only: Caddy 2 is the single public entry (port 443).
     let bind_addr = std::env::var("BIND_ADDR").unwrap_or_else(|_| "127.0.0.1:3011".to_string());
@@ -301,6 +279,40 @@ async fn run(shutdown: impl std::future::Future<Output = ()> + Send + 'static) -
 /// The idempotency layer keys stored responses by request path. That path
 /// must come from the server's view of the request, never from the client, so
 /// any client-supplied `x-original-path` is replaced with the real URI path.
+/// The API router with every app-level layer (body limits, JSON errors,
+/// security headers, logging). Used by `run` and by the integration tests, so
+/// tests exercise the same limits as production.
+pub(crate) fn build_app(state: Arc<AppState>, max_upload_bytes: usize) -> Router {
+    // Caddy 2 forwards /api/v1 only; the contract lives there exclusively.
+    // Liveness probes are also exposed at the root for the Windows service
+    // monitor. Body limit: largest PDF plus multipart overhead.
+    // R9-1: axum's extractors (Multipart, Json) default to a 2 MB cap
+    // (DefaultBodyLimit). That was the real ~2 MB upload limit. It is now the
+    // same transport cap as RequestBodyLimitLayer (file limit + 1 MiB); the
+    // upload handler enforces the 10 MB file limit itself with a 413.
+    let body_limit = max_upload_bytes.saturating_add(1024 * 1024);
+    Router::new()
+        .route("/healthz", get(handlers::healthz))
+        .route("/readyz", get(handlers::readyz))
+        .nest("/api/v1", guards::guarded_api_routes(state.clone()))
+        .layer(axum::extract::DefaultBodyLimit::max(body_limit))
+        // V-10: the body limit sits inside json_errors so an oversize upload
+        // gets the JSON 413 ("File is larger than 10 MB."), never raw text.
+        .layer(RequestBodyLimitLayer::new(body_limit))
+        .layer(middleware::from_fn(guards::json_errors))
+        .layer(SetResponseHeaderLayer::if_not_present(
+            axum::http::header::X_CONTENT_TYPE_OPTIONS,
+            axum::http::HeaderValue::from_static("nosniff"),
+        ))
+        .layer(SetResponseHeaderLayer::if_not_present(
+            axum::http::header::CACHE_CONTROL,
+            axum::http::HeaderValue::from_static("no-store"),
+        ))
+        .layer(middleware::from_fn(request_logger))
+        .layer(middleware::from_fn(stamp_request_path))
+        .with_state(state)
+}
+
 async fn stamp_request_path(
     mut req: axum::http::Request<axum::body::Body>,
     next: axum::middleware::Next,
@@ -473,3 +485,6 @@ mod role_routes_test;
 #[cfg(test)]
 #[path = "r9_batch1_test.rs"]
 mod r9_batch1_test;
+#[cfg(test)]
+#[path = "r9_batch2_test.rs"]
+mod r9_batch2_test;
