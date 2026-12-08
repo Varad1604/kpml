@@ -76,6 +76,7 @@ async fn audited_write_role_matrix(pool: PgPool) -> Result<(), Box<dyn std::erro
     docs_store.ensure_ready().await?;
     let (manual_sync_tx, mut manual_sync_rx) = tokio::sync::broadcast::channel(4);
     let state = Arc::new(AppState {
+        package_allows_handwritten_grn: false,
         overview_roles: super::handlers::overview_roles(None),
         pool: pool.clone(),
         dataman_url: None,
@@ -95,6 +96,7 @@ async fn audited_write_role_matrix(pool: PgPool) -> Result<(), Box<dyn std::erro
         max_upload_bytes: 1024 * 1024,
     });
     let override_state = Arc::new(AppState {
+        package_allows_handwritten_grn: true,
         overview_roles: super::handlers::overview_roles(Some("ho, qc")),
         ..(*state).clone()
     });
@@ -758,6 +760,31 @@ async fn audited_write_role_matrix(pool: PgPool) -> Result<(), Box<dyn std::erro
             }
         }
 
+        if *role == "gate_doc_authority" {
+            for allow_paper in [false, true] {
+                let visit = Uuid::now_v7();
+                sqlx::query("INSERT INTO receiving_visits(id, official_gate_entry_ref, vehicle_number,
+                    supplier_display_name, material_display_name, created_by, qc_status, exit_status, grn_status, handwritten_grn_ref, handwritten_grn_date)
+                    VALUES ($1,$2,'QA-R64','QA-R64-supplier','WASTE KRAFT','QA-R64-gate','accepted','exited','handwritten_recorded','QA-R64-paper',current_date)")
+                    .bind(visit).bind(format!("QA-R64-{visit}")).execute(&pool).await?;
+                let app = if allow_paper { &override_server } else { &server };
+                let package = || app.post("/api/v1/document-packages").add_header("cookie", &cookie)
+                    .add_header("x-requested-with", "kpmpl-web").add_header("idempotency-key", Uuid::now_v7().to_string())
+                    .json(&json!({"visitIds":[visit],"invoiceRef":format!("QA-R64-{visit}")}));
+                if !allow_paper {
+                    let denied = package().await;
+                    denied.assert_status(StatusCode::CONFLICT);
+                    assert_eq!(denied.json::<Value>()["error"]["message"], "Record the official GRN No. from DataMan for every truck before making a package.");
+                    let official = app.post(&format!("/api/v1/receiving-visits/{visit}/grn-links")).add_header("cookie",&cookie)
+                        .add_header("x-requested-with","kpmpl-web").add_header("idempotency-key",Uuid::now_v7().to_string())
+                        .add_header("if-match","1").json(&json!({"officialGrnRef":"QA-R64-official","verifiedInDataManByStaff":true})).await;
+                    official.assert_status_ok();
+                    assert_eq!(official.json::<Value>()["data"]["grnStatus"], "reference_recorded");
+                }
+                package().await.assert_status(StatusCode::CREATED);
+            }
+        }
+
         let entry = format!("gate-{}", Uuid::now_v7());
         let visit = server
             .post("/api/v1/receiving-visits")
@@ -874,12 +901,14 @@ async fn audited_write_role_matrix(pool: PgPool) -> Result<(), Box<dyn std::erro
                     .json(&body)
             };
             let date = (now - chrono::Duration::days(1)).date_naive().to_string();
+            let initial = server.get(&format!("/api/v1/receiving-visits/{paper_visit}")).add_header("cookie", &cookie).await;
+            assert_eq!(initial.json::<Value>()["data"]["grnStatus"], "not_recorded");
             let paper = link_grn("1", json!({"handwrittenGrnRef":"PAPER-007","handwrittenGrnDate":date})).await;
             paper.assert_status_ok();
             let data = paper.json::<Value>();
             assert_eq!(data["data"]["handwrittenGrnRef"], "PAPER-007");
             assert_eq!(data["data"]["handwrittenGrnDate"], date);
-            assert_eq!(data["data"]["grnStatus"], "not_recorded");
+            assert_eq!(data["data"]["grnStatus"], "handwritten_recorded");
             assert!(data["data"]["officialGrnRef"].is_null());
             server.post(&format!("/api/v1/receiving-visits/{paper_visit}/exit"))
                 .add_header("cookie", &cookie)
@@ -893,6 +922,7 @@ async fn audited_write_role_matrix(pool: PgPool) -> Result<(), Box<dyn std::erro
             let reconciled = link_grn("3", json!({"officialGrnRef":"DM-094","verifiedInDataManByStaff":true})).await;
             reconciled.assert_status_ok();
             let data = reconciled.json::<Value>();
+            assert_eq!(data["data"]["grnStatus"], "reference_recorded");
             assert_eq!(data["data"]["officialGrnRef"], "DM-094");
             assert_eq!(data["data"]["handwrittenGrnRef"], "PAPER-007");
             assert_eq!(data["data"]["exitStatus"], "exited");

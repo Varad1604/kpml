@@ -18,6 +18,11 @@ export function hasRecordedGrn(v: ReceivingVisit): boolean {
   return v.grnStatus === 'reference_recorded' && !!v.officialGrnRef?.trim();
 }
 
+export function readyForPackage(v: ReceivingVisit, allowHandwritten: boolean): boolean {
+  return v.exitStatus === 'exited' && QC_ACCEPTED.some(status => status === v.qcStatus)
+    && (hasRecordedGrn(v) || (allowHandwritten && v.grnStatus === 'handwritten_recorded' && !!v.handwrittenGrnRef?.trim()));
+}
+
 export function canRecordExit(v: ReceivingVisit): boolean {
   return v.exitStatus === 'on_premises' && !!v.tareWeight
     && (v.qcStatus === 'rejected' || (QC_ACCEPTED.some((status) => status === v.qcStatus) && (hasRecordedGrn(v) || !!v.handwrittenGrnRef)));
@@ -34,6 +39,7 @@ export const exitStatusMeta: Record<ExitStatus, { label: string; tone: Tone }> =
 };
 
 export const grnStatusMeta: Record<GrnStatus, { label: string; tone: Tone }> = {
+  handwritten_recorded: { label: 'Handwritten GRN recorded · official GRN pending', tone: 'info' },
   not_recorded: { label: 'GRN pending', tone: 'neutral' },
   reference_recorded: { label: 'GRN recorded', tone: 'success' },
 };

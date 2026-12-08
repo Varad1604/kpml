@@ -1,3 +1,4 @@
+import { readyForPackage, grnStatusMeta } from '../../domain/status';
 import { useRef, useState } from 'react';
 import { config } from '../../config';
 import { prefillOf, useAutoRefresh } from '../dataman/DataManBits';
@@ -115,11 +116,10 @@ export function NewPackagePage() {
   const actors = actorsFor(user);
   const data = useAsync(async () => {
     // Trucks of the last 30 days: the whole register is years of DataMan history.
-    const [visits, pkgs] = await Promise.all([listRecentVisits(api, {}, 30), api.listPackages('gate')]);
+    const [visits, pkgs, allowPaper] = await Promise.all([listRecentVisits(api, {}, 30), api.listPackages('gate'), api.packageAllowsHandwrittenGrn?.() ?? false]);
     const used = new Set(pkgs.flatMap((p) => p.visitIds));
     // v0.8.3 (B-07): only trucks that have left, were accepted by QC and have a GRN No. can join a package.
-    return visits.data.filter((v) => !used.has(v.id) && v.exitStatus === 'exited' && v.grnStatus === 'reference_recorded'
-      && (v.qcStatus === 'accepted' || v.qcStatus === 'accepted_with_deduction'));
+    return visits.data.filter((v) => !used.has(v.id) && readyForPackage(v, allowPaper));
   }, []);
   const [step, setStep] = useState(0);
   const [sel, setSel] = useState<string[]>(() => (qs.get('visit') ? [qs.get('visit')!] : []));
@@ -193,7 +193,7 @@ export function NewPackagePage() {
                           onChange={(e) => { setErrs({}); setSel((x) => (e.target.checked ? [...x, v.id] : x.filter((y) => y !== v.id))); }} />
                         <span className="sr-only">Select {v.officialGateEntryRef}</span>
                         <span className="min-w-0 flex-1"><TruckCard v={v} actors={actors}
-                          chip={disabled ? { tone: 'neutral', label: 'Different supplier' } : on ? { tone: 'action', label: 'Chosen' } : v.grnStatus === 'not_recorded' ? { tone: 'waiting', label: 'No GRN No. yet' } : { tone: 'done', label: `GRN ${v.officialGrnRef ?? ''}` }} /></span>
+                          chip={disabled ? { tone: 'neutral', label: 'Different supplier' } : on ? { tone: 'action', label: 'Chosen' } : v.grnStatus !== 'reference_recorded' ? { tone: 'waiting', label: grnStatusMeta[v.grnStatus].label } : { tone: 'done', label: `GRN ${v.officialGrnRef ?? ''}` }} /></span>
                       </label>
                     </li>
                   );

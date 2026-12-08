@@ -24,3 +24,8 @@ it('renders blanks and formula-like values as text on a truck card', () => {
 it('protects all four formula prefixes in the CSV', () => {
   expect(buildCsv(['Text'], [['=x'], ['+x'], ['-x'], ['@x']])).toBe("\uFEFFText\r\n'=x\r\n'+x\r\n'-x\r\n'@x");
 });
+
+it('shows the pending official GRN after recording a handwritten GRN', async () => {
+  const { GrnTag } = await import('./components/ui/StatusTag');
+  expect(renderToStaticMarkup(<GrnTag s="handwritten_recorded" />)).toContain('Handwritten GRN recorded · official GRN pending');
+});

@@ -22,6 +22,7 @@ export type WorkPage<T> = Page<T> & { counts: Record<string, number> };
 
 export interface MasterItem { id: string; kind: 'supplier' | 'material'; value: string; approved: boolean; active: boolean }
 export interface ReceivingApi {
+  packageAllowsHandwrittenGrn?(): Promise<boolean>;
   listMasterItems?(): Promise<MasterItem[]>;
   approveMasterItem?(item: MasterItem): Promise<unknown>;
   qcPage(q: WorkQuery): Promise<WorkPage<QcQueueItem>>;

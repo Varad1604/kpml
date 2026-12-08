@@ -327,6 +327,7 @@ export function createHttpAdapter(deps: HttpAdapterDeps): ReceivingApi {
     },
 
     /* ---- 5.6 administration ---- */
+    packageAllowsHandwrittenGrn: async () => (await call<{packageAllowsHandwrittenGrn: boolean}>('GET', '/config/policies')).packageAllowsHandwrittenGrn === true,
     listMasterItems: () => call<MasterItem[]>('GET', '/admin/master-items'),
     approveMasterItem: item => call('PATCH', `/admin/master-items/${enc(item.id)}`, {
       json: { approved: true, active: true, itemGroup: item.kind === 'material' ? 'raw material' : null },

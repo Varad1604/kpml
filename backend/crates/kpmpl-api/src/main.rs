@@ -227,6 +227,7 @@ async fn run(shutdown: impl std::future::Future<Output = ()> + Send + 'static) -
     }
 
     let state = Arc::new(AppState {
+        package_allows_handwritten_grn: std::env::var("PACKAGE_ALLOWS_HANDWRITTEN_GRN").is_ok_and(|v| v.trim().eq_ignore_ascii_case("true")),
         overview_roles: handlers::overview_roles(std::env::var("OVERVIEW_ROLES").ok().as_deref()),
         pool,
         dataman_url,

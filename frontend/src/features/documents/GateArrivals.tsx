@@ -1,3 +1,4 @@
+import { readyForPackage, grnStatusMeta } from '../../domain/status';
 import { useQcRefresh } from '../qc/qcRefresh';
 import { useState } from 'react';
 import { api } from '../../api';
@@ -15,17 +16,13 @@ import { EmptyState, ErrorState, LoadingState } from '../../components/ui/States
 /** Cards drawn at once; "Show more" adds another page. Thousands of cards at once froze the screen. */
 const CARDS_AT_ONCE = 50;
 
-/** Only a truck that has left, was accepted by QC and has a GRN No. can join a package (B-07). */
-const readyForPackage = (v: ReceivingVisit) => v.exitStatus === 'exited' && v.grnStatus === 'reference_recorded'
-  && (v.qcStatus === 'accepted' || v.qcStatus === 'accepted_with_deduction');
-
 /** Why a truck cannot join a package yet, in the order the journey goes. */
 function waitingReason(v: ReceivingVisit): string {
   if (v.qcStatus === 'submitted') return 'Waiting for QC decision';
   if (['pending', 'in_progress', 'submitted', 'returned'].includes(v.qcStatus)) return 'Waiting for QC';
   if (v.qcStatus === 'rejected') return 'Rejected by QC';
   if (v.exitStatus !== 'exited') return 'Not out yet';
-  return 'GRN No. missing';
+  return v.grnStatus === 'handwritten_recorded' ? grnStatusMeta[v.grnStatus].label : 'GRN No. missing';
 }
 
 /**
@@ -38,12 +35,12 @@ export function GateArrivals({ mode }: { mode: 'gate' | 'ho' }) {
   // Trucks of the last few days, newest first. The register holds years of DataMan gate
   // entries, none of them ever "sent", and drawing all of them froze the page.
   const { state, reload } = useAsync(async () => {
-    const [visits, pkgs] = await Promise.all([listRecentVisits(api), api.listPackages(mode)]);
+    const [visits, pkgs, allowPaper] = await Promise.all([listRecentVisits(api), api.listPackages(mode), api.packageAllowsHandwrittenGrn?.() ?? false]);
     const sent = new Set(pkgs.filter((p) => !['draft', 'ready_for_gate_check'].includes(p.status)).flatMap((p) => p.visitIds));
     const inPkg = new Map(pkgs.flatMap((p) => p.visitIds.map((id) => [id, p] as const)));
-    const rows = visits.data.filter((v) => !sent.has(v.id)).map((v) => ({ v, pkg: inPkg.get(v.id) }));
+    const rows = visits.data.filter((v) => !sent.has(v.id)).map((v) => ({ v, pkg: inPkg.get(v.id), ready: readyForPackage(v, allowPaper) }));
     // A truck can join a package only when it is not in one already.
-    const canJoin = (row: (typeof rows)[number]) => readyForPackage(row.v) && !row.pkg;
+    const canJoin = (row: (typeof rows)[number]) => row.ready && !row.pkg;
     // Trucks that can join a package now come first; the rest follow in arrival order.
     return mode === 'gate' ? rows.sort((a, b) => Number(canJoin(b)) - Number(canJoin(a))) : rows;
   }, []);
@@ -55,7 +52,7 @@ export function GateArrivals({ mode }: { mode: 'gate' | 'ho' }) {
   const canStart = can(user, 'docs.prepare');
   const canView = can(user, 'receiving.view');
   const actors = actorsFor(user);
-  const startable = rows.filter(({ v, pkg }) => readyForPackage(v) && !pkg).length;
+  const startable = rows.filter(({ ready, pkg }) => ready && !pkg).length;
   return (
     <Card as="div" title={mode === 'gate' ? 'Trucks from the gate' : 'Still at the gate'}
       subtitle={mode === 'gate'
@@ -68,8 +65,7 @@ export function GateArrivals({ mode }: { mode: 'gate' | 'ho' }) {
         <>
           {mode === 'gate' && startable > 0 && <p className="mb-3 text-[15px] text-ink-soft">{startable} of these trucks can join a package now.</p>}
           <TruckCardList>
-            {rows.map(({ v, pkg }) => {
-              const ready = readyForPackage(v);
+            {rows.map(({ v, pkg, ready }) => {
               // A truck still waiting on QC, the exit or its GRN is shown for information only.
               const link = canStart && (ready || pkg) ? (pkg ? `/documents/${pkg.id}` : `/documents/new?visit=${v.id}`) : canView ? `/receiving/${v.id}` : undefined;
               return (

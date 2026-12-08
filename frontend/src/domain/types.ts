@@ -49,7 +49,7 @@ export type QcStatus =
   | 'rejected';
 
 export type ExitStatus = 'on_premises' | 'exited';
-export type GrnStatus = 'not_recorded' | 'reference_recorded';
+export type GrnStatus = 'not_recorded' | 'handwritten_recorded' | 'reference_recorded';
 
 /** Zero-typing prefill: every value the Gate, Document and QC screens need, read from DataMan. */
 export interface DataManReading { code: 'moisture' | 'impurity' | 'deduction'; value: string; unit: 'percent'; source: string }
@@ -191,7 +191,7 @@ export interface VisitListQuery {
   search?: string;
   qcStatus?: QcStatus[];
   exitStatus?: ExitStatus;
-  grnStatus?: GrnStatus;
+  grnStatus?: GrnStatus | 'official_pending';
   page?: number;
   pageSize?: number;
   /** Only trucks that arrived in the last N days, newest arrival first (the work lists). */

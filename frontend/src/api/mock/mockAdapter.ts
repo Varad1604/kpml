@@ -325,7 +325,8 @@ export const mockAdapter: ReceivingApi = {
       !s || [v.officialGateEntryRef, v.vehicleNumber, v.supplierDisplayName, v.officialGrnRef ?? ''].some((f) => normalize(f).includes(s)));
     if (q.qcStatus?.length) rows = rows.filter((v) => q.qcStatus!.includes(v.qcStatus));
     if (q.exitStatus) rows = rows.filter((v) => v.exitStatus === q.exitStatus);
-    if (q.grnStatus) rows = rows.filter((v) => v.grnStatus === q.grnStatus);
+    if (q.grnStatus === 'official_pending') rows = rows.filter(v => v.grnStatus !== 'reference_recorded');
+    else if (q.grnStatus) rows = rows.filter((v) => v.grnStatus === q.grnStatus);
     const arrived = (v: ReceivingVisit) => v.arrivedAt ?? v.createdAt;
     // Trucks that arrived in the last N days, newest arrival first (the work lists).
     if (q.sinceDays) rows = rows.filter((v) => Date.parse(arrived(v)) >= Date.now() - q.sinceDays! * 86_400_000);
@@ -583,6 +584,7 @@ export const mockAdapter: ReceivingApi = {
         fields.handwrittenGrnDate = 'Enter a valid date on or before today.';
       }
       fail(fields);
+      v.grnStatus = 'handwritten_recorded';
       v.handwrittenGrnRef = input.handwrittenGrnRef.trim();
       v.handwrittenGrnDate = date;
       bumpVisit(v);

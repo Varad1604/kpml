@@ -118,7 +118,7 @@ paths:
         - { name: search, in: query, schema: { type: string, maxLength: 100 }, description: Case-insensitive over gate entry ref, vehicle, supplier, GRN ref }
         - { name: qcStatus, in: query, schema: { $ref: '#/components/schemas/QcStatus' }, style: form, explode: true }
         - { name: exitStatus, in: query, schema: { $ref: '#/components/schemas/ExitStatus' } }
-        - { name: grnStatus, in: query, schema: { $ref: '#/components/schemas/GrnStatus' } }
+        - { name: grnStatus, in: query, schema: { type: string, enum: [not_recorded, handwritten_recorded, reference_recorded, official_pending] } }
         - { name: page, in: query, schema: { type: integer, minimum: 1, default: 1 } }
         - { name: pageSize, in: query, schema: { type: integer, minimum: 1, maximum: 500, default: 50 } }
       responses:
@@ -619,7 +619,7 @@ components:
     RoleCode: { type: string, enum: [gate, gate_doc, gate_doc_authority, qc, ho, accountant, head_accountant, admin] }
     QcStatus: { type: string, enum: [pending, in_progress, submitted, returned, accepted, accepted_with_deduction, rejected] }
     ExitStatus: { type: string, enum: [on_premises, exited] }
-    GrnStatus: { type: string, enum: [not_recorded, reference_recorded] }
+    GrnStatus: { type: string, enum: [not_recorded, handwritten_recorded, reference_recorded] }
     DocCategory: { type: string, enum: [supplier_invoice, factory_grn, weighbridge_slip, qc_slip, supporting_bill, eway_bill] }
     PackageStatus: { type: string, enum: [draft, ready_for_gate_check, submitted_to_ho, under_ho_review, correction_requested, resubmitted, verified, with_accounting, with_head_accountant, accounting_approved, bill_posted, returned_to_ho] }
     Quantity:

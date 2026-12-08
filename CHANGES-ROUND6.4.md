@@ -14,6 +14,7 @@ The second Rust command ran both database tests omitted by the default harness. 
 
 ## OPEN DECISIONS
 
+- PACKAGE_ALLOWS_HANDWRITTEN_GRN defaults to false. KPMPL to confirm whether handwritten GRNs may satisfy the package requirement.
 - Manual gate entry fallback while DataMan is down: gate and gate_doc_authority can create visits today. KPMPL to confirm who may use it and whether it should be audited or flagged.
 - Should DataMan trucks with unapproved materials or suppliers be flagged, held, or allowed? Currently allowed.
 - Admin reviews newly discovered materials and suppliers. Confirm responsibility for future approvals. Ambiguous descriptions, fuels, packaging, machinery and trade names remain available for review.
@@ -679,3 +680,9 @@ TruckTracker rendered stored actor names directly. Journey rows, tooltips and re
 ## G4 · Above-limit QC acceptance
 
 The acceptance guard returned a generic forbidden error and the decision card filtered out both acceptance choices. handlers.rs now returns ABOVE_LIMIT_NEEDS_PLANT_HEAD with the specific 403 message. QcDecision.tsx keeps the choices visible and disabled for non-Plant Head reviewers. QcDecision.test.tsx reproduced the missing buttons and checks that rejection and return remain enabled. The Rust role test checks the code, message and status. Rust 51, Vitest 217, TypeScript clean.
+
+## G5 · Handwritten GRN
+
+The handwritten write stored the reference and date without updating status. The additive migration backfills existing handwritten-only records. The write now returns handwritten_recorded, while official reconciliation still returns reference_recorded. The pending-official register filter covers both missing and handwritten GRNs, matching the counts. The package guard checks QC and exit independently and uses the configured GRN policy for creation, edits and submission. The same policy drives package selection in the web app.
+
+Files include the handwritten status migration, handlers.rs, main.rs, role_routes_test.rs, the API types and adapters, status labels, register, document pages and displayFormatting.test.tsx. The new label test reproduced a render crash before the fix. Database tests cover no GRN, handwritten, official reconciliation, default rejection with the specified message, and successful package creation under both policies. Rust 51, Vitest 218, TypeScript clean.

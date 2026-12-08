@@ -23,6 +23,7 @@ use uuid::Uuid;
 /// `erp` holds the read-only Tiberius repo when a DataMan config is available.
 #[derive(Clone)]
 pub struct AppState {
+    pub package_allows_handwritten_grn: bool,
     pub pool: PgPool,
     pub overview_roles: Vec<String>,
     #[allow(dead_code)]
@@ -210,8 +211,8 @@ pub(crate) fn check_visit_list_query(q: &VisitListQuery, statuses: &[String]) ->
         }
     }
     if let Some(grn) = &q.grn_status {
-        if !["not_recorded", "reference_recorded"].contains(&grn.as_str()) {
-            return Err("grnStatus must be not_recorded or reference_recorded.".into());
+        if !["not_recorded", "handwritten_recorded", "reference_recorded", "official_pending"].contains(&grn.as_str()) {
+            return Err("Unknown GRN status filter.".into());
         }
     }
     const QC: [&str; 7] = ["pending", "in_progress", "submitted", "returned", "accepted", "accepted_with_deduction", "rejected"];
@@ -893,9 +894,13 @@ pub async fn list_visits(
         param_idx += 1;
     }
     if let Some(grn_status) = &q.grn_status {
-        conditions.push(format!("grn_status = ${}", param_idx));
-        params.push(grn_status.clone());
-        param_idx += 1;
+        if grn_status == "official_pending" {
+            conditions.push("grn_status IN ('not_recorded','handwritten_recorded')".to_owned());
+        } else {
+            conditions.push(format!("grn_status = ${}", param_idx));
+            params.push(grn_status.clone());
+            param_idx += 1;
+        }
     }
     // Trucks that arrived in the last N days, newest arrival first. The arrival time is the
     // truck's own gate time; created_at only says when the row was first seen, which for a
@@ -2098,7 +2103,7 @@ pub async fn record_grn(
                 _ => return err(accounting_field_error("handwrittenGrnDate", "Enter a valid date on or before today.")),
             };
             let saved = sqlx::query(
-                "UPDATE receiving_visits SET handwritten_grn_ref = $1, handwritten_grn_date = $2,
+                "UPDATE receiving_visits SET grn_status = 'handwritten_recorded', handwritten_grn_ref = $1, handwritten_grn_date = $2,
                     updated_at = $3, version = version + 1 WHERE id = $4 RETURNING *",
             ).bind(reference).bind(date).bind(now).bind(id_uuid).fetch_one(&mut *tx).await;
             (saved, "handwritten_grn_recorded", format!("{reference} dated {date}"))
@@ -3725,22 +3730,26 @@ async fn eligible_package_supplier(
     tx: &mut sqlx::PgConnection,
     visit_ids: &[String],
     package_id: Uuid,
+    allow_handwritten: bool,
 ) -> Result<String, ApiError> {
     let ids = visit_ids.iter().map(|id| Uuid::parse_str(id)).collect::<Result<Vec<_>, _>>()
         .map_err(|_| gate_rule("Every linked visit must be a valid receiving visit."))?;
     if ids.is_empty() || ids.iter().collect::<std::collections::HashSet<_>>().len() != ids.len() {
         return Err(gate_rule("Choose one or more distinct receiving visits."));
     }
-    let visits: Vec<(String, String, String, String, Option<String>)> = sqlx::query_as(
-        "SELECT supplier_display_name, qc_status, exit_status, grn_status, official_grn_ref
+    let visits: Vec<(String, String, String, bool, bool)> = sqlx::query_as(
+        "SELECT supplier_display_name, qc_status, exit_status,
+            grn_status='reference_recorded' AND NULLIF(trim(official_grn_ref),'') IS NOT NULL,
+            grn_status='handwritten_recorded' AND NULLIF(trim(handwritten_grn_ref),'') IS NOT NULL
          FROM receiving_visits WHERE id = ANY($1) ORDER BY id FOR UPDATE",
     ).bind(&ids).fetch_all(&mut *tx).await.map_err(|_| accounting_database_error())?;
-    if visits.len() != ids.len() || visits.iter().any(|(_, qc, exit, grn, reference)| {
-        !matches!(qc.as_str(), "accepted" | "accepted_with_deduction")
-            || exit != "exited" || grn != "reference_recorded"
-            || !reference.as_deref().is_some_and(|value| !value.trim().is_empty())
-    }) {
-        return Err(gate_rule("Every linked visit needs QC acceptance, exit, and a GRN."));
+    if visits.len() != ids.len() || visits.iter().any(|(_, qc, exit, ..)|
+        !matches!(qc.as_str(), "accepted" | "accepted_with_deduction") || exit != "exited") {
+        return Err(gate_rule("Every linked visit needs QC acceptance and exit."));
+    }
+    if visits.iter().any(|(_, _, _, official, paper)| !official && !(allow_handwritten && *paper)) {
+        return Err(gate_rule(if allow_handwritten { "Record a GRN for every truck before making a package." }
+            else { "Record the official GRN No. from DataMan for every truck before making a package." }));
     }
     let Some((supplier, ..)) = visits.first() else {
         return Err(gate_rule("Choose at least one receiving visit."));
@@ -3838,7 +3847,7 @@ pub async fn create_package(
         Ok(tx) => tx,
         Err(_) => return err(accounting_database_error()),
     };
-    let supplier = match eligible_package_supplier(&mut tx, &input.visit_ids, id).await {
+    let supplier = match eligible_package_supplier(&mut tx, &input.visit_ids, id, state.package_allows_handwritten_grn).await {
         Ok(supplier) => supplier,
         Err(error) => return err(error),
     };
@@ -3971,7 +3980,7 @@ pub async fn update_package(
     let now = chrono::Utc::now();
 
     if let Some(visit_ids) = &input.visit_ids {
-        let supplier = match eligible_package_supplier(&mut tx, visit_ids, id_uuid).await {
+        let supplier = match eligible_package_supplier(&mut tx, visit_ids, id_uuid, state.package_allows_handwritten_grn).await {
             Ok(supplier) => supplier,
             Err(error) => return err(error),
         };
@@ -4651,7 +4660,7 @@ pub async fn package_action(
             Ok(visit_ids) => visit_ids,
             Err(_) => return err(gate_rule("Correct the linked visits before continuing.")),
         };
-        if let Err(error) = eligible_package_supplier(&mut tx, &visit_ids, package_id_uuid).await {
+        if let Err(error) = eligible_package_supplier(&mut tx, &visit_ids, package_id_uuid, state.package_allows_handwritten_grn).await {
             return err(error);
         }
     }
@@ -5629,9 +5638,10 @@ impl QcLimits {
 }
 
 /// GET /config/policies
-pub async fn config_policies() -> Response {
+pub async fn config_policies(State(state): State<Arc<AppState>>) -> Response {
     let limits = QcLimits::from_env();
     ok(json!({
+        "packageAllowsHandwrittenGrn": state.package_allows_handwritten_grn,
         "qcLimits": {
             "moisture": { "maxPercent": limits.moisture_max },
             "impurity": { "maxPercent": limits.impurity_max },
