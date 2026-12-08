@@ -113,6 +113,8 @@ export interface ReceivingVisit {
   officialGrnRef: string | null;
   handwrittenGrnRef?: string | null;
   handwrittenGrnDate?: string | null;
+  /** Round 10 R9-1: an official GRN waiting for a Document Authority to approve it over the handwritten GRN. */
+  pendingGrnReplacement?: PendingGrnReplacement | null;
   physicalExitAt: Iso8601 | null;
   createdAt: Iso8601;
   createdBy: string;
@@ -305,7 +307,23 @@ export interface RecordExitInput {
 
 export type RecordGrnInput =
   | { handwrittenGrnRef: string; handwrittenGrnDate: string }
-  | { officialGrnRef: string; verifiedInDataManByStaff: boolean; correctionReason?: string };
+  | { officialGrnRef: string; verifiedInDataManByStaff: boolean; correctionReason?: string;
+      /** Round 10 R9-1: required (10-300 characters) when a handwritten GRN exists; the GRN then waits for approval. */
+      replacementReason?: string };
+
+/** Round 10 R9-1: an official GRN submitted over a handwritten GRN, waiting for approval. */
+export interface PendingGrnReplacement {
+  officialGrnRef: string;
+  reason: string;
+  requestedById: string;
+  requestedBy: string;
+  requestedAt: Iso8601 | null;
+}
+
+export interface GrnReplacementDecisionInput {
+  decision: 'approve' | 'reject';
+  note?: string;
+}
 
 export interface CorrectVisitInput {
   vehicleNumber: string;

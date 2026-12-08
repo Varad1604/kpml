@@ -61,7 +61,9 @@ describe('frontend fixtures against the generated backend contract', () => {
     expect(paths).toContain('/head-accountant/cases');
     // v0.8.4 (B-20): the spec now lists every route the backend serves (7 were missing), incl. the accounting queue.
     for (const path of ['/accounting/queue', '/admin/dashboard', '/audit/verification', '/docs', '/identity/users', '/platform/features', '/document-packages/{id}/erp-milestones/plant-head-approval']) expect(paths).toContain(path);
-    expect(paths.length).toBe(45);
+    // Round 10 R9-1: approve / reject an official GRN waiting to replace a handwritten GRN.
+    expect(paths).toContain('/receiving-visits/{id}/grn-replacement-decisions');
+    expect(paths.length).toBe(46);
   });
 
   it('validates every fixture visit as a ReceivingVisit', () => {

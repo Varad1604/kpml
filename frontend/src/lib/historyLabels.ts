@@ -6,6 +6,7 @@ const LABELS: Record<string, string> = {
   manual_staff_confirmation: 'Entered by staff', app: 'App',
   created: 'Truck entry recorded', gate_confirmed: 'Gate entry confirmed', corrected: 'Details corrected',
   tare_recorded: 'Empty weight recorded', exit_recorded: 'Truck let out', grn_recorded: 'GRN No. recorded', handwritten_grn_recorded: 'Handwritten GRN recorded',
+  grn_replacement_requested: 'Official GRN sent for approval', grn_replacement_rejected: 'Official GRN not approved',
   qc_submitted: 'QC readings submitted', qc_draft_saved: 'QC draft saved', qc_reviewed: 'QC decision recorded',
   package_created: 'Package created', package_updated: 'Package details updated',
   file_attached: 'PDF attached', file_removed: 'PDF removed', item_not_applicable: 'Document marked not applicable', item_applicability_restored: 'Document restored to checklist',

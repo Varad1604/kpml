@@ -129,6 +129,10 @@ pub struct ReceivingVisit {
     pub official_grn_ref: Option<String>,
     pub handwritten_grn_ref: Option<String>,
     pub handwritten_grn_date: Option<String>,
+    /// Round 10 R9-1: an official GRN waiting for approval to replace the handwritten GRN.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[sqlx(skip)]
+    pub pending_grn_replacement: Option<PendingGrnReplacement>,
     pub physical_exit_at: Option<Iso8601>,
     pub created_at: Iso8601,
     pub created_by: String,
@@ -205,7 +209,35 @@ pub struct RecordExitInput {
 #[serde(untagged, rename_all_fields = "camelCase")]
 pub enum RecordGrnInput {
     Handwritten { handwritten_grn_ref: String, handwritten_grn_date: String },
-    Official { official_grn_ref: String, verified_in_data_man_by_staff: bool },
+    Official {
+        official_grn_ref: String,
+        verified_in_data_man_by_staff: bool,
+        /// Round 10 R9-1: required (10-300 characters) when the truck already has a handwritten
+        /// GRN; the official GRN then waits for a Document Authority's approval.
+        #[serde(default)]
+        replacement_reason: Option<String>,
+    },
+}
+
+/// Round 10 R9-1: an approver's decision on an official GRN waiting to replace a handwritten GRN.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GrnReplacementDecisionInput {
+    /// "approve" or "reject".
+    pub decision: String,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+/// Round 10 R9-1: an official GRN submitted over a handwritten GRN, waiting for approval.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingGrnReplacement {
+    pub official_grn_ref: String,
+    pub reason: String,
+    pub requested_by_id: String,
+    pub requested_by: String,
+    pub requested_at: Option<Iso8601>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

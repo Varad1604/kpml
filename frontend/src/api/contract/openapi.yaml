@@ -220,10 +220,30 @@ paths:
           application/json:
             schema:
               oneOf:
-                - { type: object, required: [officialGrnRef, verifiedInDataManByStaff], properties: { officialGrnRef: { type: string, minLength: 1, maxLength: 40 }, verifiedInDataManByStaff: { const: true }, correctionReason: { type: string, maxLength: 500 } }, additionalProperties: false }
-                - { type: object, required: [handwrittenGrnRef, handwrittenGrnDate], properties: { handwrittenGrnRef: { type: string, minLength: 1, maxLength: 40 }, handwrittenGrnDate: { type: string, format: date } }, additionalProperties: false }
+                - { type: object, required: [officialGrnRef, verifiedInDataManByStaff], properties: { officialGrnRef: { type: string, minLength: 1, maxLength: 40 }, verifiedInDataManByStaff: { const: true }, correctionReason: { type: string, maxLength: 500 }, replacementReason: { type: string, minLength: 10, maxLength: 300, description: 'Round 10 R9-1. Required when a handwritten GRN exists; the official GRN then waits for approval (202).' } }, additionalProperties: false }
+                - { type: object, required: [handwrittenGrnRef, handwrittenGrnDate], properties: { handwrittenGrnRef: { type: string, minLength: 3, maxLength: 20, pattern: '^[A-Za-z0-9](?:[A-Za-z0-9./-]| (?! ))*$', description: 'Round 10 R9-1. Only when the plant policy allows handwritten GRNs (else 422 HANDWRITTEN_GRN_DISABLED); at least one digit; unique with official GRNs per financial year (409 GRN_ALREADY_USED).' }, handwrittenGrnDate: { type: string, format: date, description: 'Between the truck arrival day and today (IST).' } }, additionalProperties: false }
       responses:
         '201': { $ref: '#/components/responses/Visit' }
+        '202': { $ref: '#/components/responses/Visit' }
+        '409': { $ref: '#/components/responses/Error' }
+        '422': { $ref: '#/components/responses/Error' }
+  /receiving-visits/{id}/grn-replacement-decisions:
+    parameters: [{ $ref: '#/components/parameters/VisitId' }]
+    post:
+      tags: [receiving]
+      summary: Round 10 R9-1. Approve or reject an official GRN waiting to replace a handwritten GRN (erp.plant_head_approval; not the requester; Idempotency-Key and If-Match required)
+      parameters:
+        - { $ref: '#/components/parameters/IdempotencyKey' }
+        - { $ref: '#/components/parameters/IfMatch' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [decision], properties: { decision: { enum: [approve, reject] }, note: { type: string, maxLength: 300 } }, additionalProperties: false }
+      responses:
+        '200': { $ref: '#/components/responses/Visit' }
+        '403': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
         '422': { $ref: '#/components/responses/Error' }
   /reference-data/receiving:
     get:
@@ -661,6 +681,16 @@ components:
         officialGrnRef: { type: [string, 'null'] }
         handwrittenGrnRef: { type: [string, 'null'] }
         handwrittenGrnDate: { type: [string, 'null'], format: date }
+        pendingGrnReplacement:
+          description: Round 10 R9-1. An official GRN waiting for a Document Authority to approve it over the handwritten GRN.
+          type: [object, 'null']
+          required: [officialGrnRef, reason, requestedById, requestedBy]
+          properties:
+            officialGrnRef: { type: string }
+            reason: { type: string }
+            requestedById: { type: string }
+            requestedBy: { type: string }
+            requestedAt: { type: [string, 'null'], format: date-time }
         physicalExitAt: { type: [string, 'null'], format: date-time }
         createdAt: { type: string, format: date-time }
         createdBy: { type: string, description: display name }

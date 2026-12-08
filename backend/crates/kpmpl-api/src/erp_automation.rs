@@ -383,7 +383,13 @@ impl ErpAutomation {
                      OR (ranked.grn_rank = 1 AND NOT EXISTS (
                         SELECT 1 FROM receiving_visits other
                         WHERE other.official_grn_key = ranked.grn_key AND other.grn_fy = ranked.grn_fy
-                          AND other.id <> ranked.id AND other.grn_duplicate_of IS NULL))) AS ok
+                          AND other.id <> ranked.id AND other.grn_duplicate_of IS NULL)
+                        -- Round 10 R9-1: nor another truck's handwritten GRN (grn_key_claims holds
+                        -- both kinds; its primary key would otherwise fail the whole sync).
+                        AND NOT EXISTS (
+                        SELECT 1 FROM grn_key_claims claim
+                        WHERE claim.grn_key = ranked.grn_key AND claim.grn_fy = ranked.grn_fy
+                          AND claim.visit_id <> ranked.id))) AS ok
                 FROM ranked
             ) AS checked
         )
@@ -437,7 +443,8 @@ impl ErpAutomation {
             JOIN receiving_visits v ON v.official_gate_entry_ref = s.doc_id
             JOIN LATERAL (
                 SELECT o.vehicle_number, o.official_gate_entry_ref FROM receiving_visits o
-                WHERE o.official_grn_key = kpmpl_grn_key(s.grn_ref) AND o.grn_fy = v.grn_fy AND o.id <> v.id
+                WHERE (o.official_grn_key = kpmpl_grn_key(s.grn_ref) OR o.handwritten_grn_key = kpmpl_grn_key(s.grn_ref))
+                  AND o.grn_fy = v.grn_fy AND o.id <> v.id
                 ORDER BY o.created_at, o.id LIMIT 1
             ) other ON TRUE
             WHERE kpmpl_grn_key(s.grn_ref) IS NOT NULL

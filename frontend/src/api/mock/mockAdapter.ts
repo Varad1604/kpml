@@ -602,6 +602,20 @@ export const mockAdapter: ReceivingApi = {
       if (input.officialGrnRef === v.officialGrnRef) fields.officialGrnRef = 'This is the same reference already recorded.';
       checkReason(fields, 'correctionReason', input.correctionReason, 'changing the GRN reference');
     }
+    // Round 10 R9-1: an official GRN over a handwritten GRN waits for a Document Authority's approval.
+    if (!isCorrection && v.handwrittenGrnRef) {
+      if (v.pendingGrnReplacement) throw rule('An official GRN for this truck is already waiting for approval.');
+      const why = (input.replacementReason ?? '').trim();
+      if (why.length < 10 || why.length > 300) fields.replacementReason = 'This truck has a handwritten GRN. Give the reason for replacing it with the official GRN (10 to 300 characters); a Document Authority must approve it.';
+      fail(fields);
+      v.pendingGrnReplacement = { officialGrnRef: input.officialGrnRef.trim(), reason: why, requestedById: user.id, requestedBy: user.displayName, requestedAt: nowIso() };
+      bumpVisit(v);
+      logVisit(db, v.id, { actor: user.displayName, source: 'app', action: 'Official GRN sent for approval',
+        detail: `${input.officialGrnRef.trim()} to replace handwritten GRN ${v.handwrittenGrnRef}. Reason: ${why}.` });
+      db.idempotency[opts.idempotencyKey] = v;
+      save(db);
+      return clone(v);
+    }
     fail(fields);
     const before = v.officialGrnRef;
     v.officialGrnRef = input.officialGrnRef; // opaque string, stored exactly as typed
@@ -617,6 +631,35 @@ export const mockAdapter: ReceivingApi = {
       detail: [isCorrection ? `${before} → ${input.officialGrnRef}. Reason: ${input.correctionReason!.trim()}.` : `${input.officialGrnRef} — staff states it was checked in DataMan.`,
         shared.length ? `Same GRN also recorded on ${shared.join(', ')}.` : ''].filter(Boolean).join(' '),
     });
+    db.idempotency[opts.idempotencyKey] = v;
+    save(db);
+    return clone(v);
+  },
+
+  async decideGrnReplacement(id, input, opts) {
+    const user = requireCap('erp.plant_head_approval');
+    await writeGate();
+    const db = load();
+    const prior = idem<ReceivingVisit>(db, opts.idempotencyKey);
+    if (prior) return clone(prior);
+    const v = findVisit(db, id);
+    checkVersion(v.version, opts);
+    const pending = v.pendingGrnReplacement;
+    if (!pending) throw rule('No official GRN is waiting for approval on this truck.');
+    if (input.decision === 'approve' && pending.requestedById === user.id) {
+      throw new ApiError('FORBIDDEN', 'You asked for this GRN replacement, so another Document Authority must approve it.', 403, {}, requestId());
+    }
+    if (input.decision === 'approve') {
+      v.officialGrnRef = pending.officialGrnRef;
+      v.grnStatus = 'reference_recorded';
+      v.grnRecordedAt = nowIso();
+      v.grnRecordedBy = user.displayName;
+    }
+    v.pendingGrnReplacement = null;
+    bumpVisit(v);
+    logVisit(db, v.id, { actor: user.displayName, source: 'app',
+      action: input.decision === 'approve' ? 'Official GRN reference recorded' : 'Official GRN not approved',
+      detail: `${pending.officialGrnRef} (handwritten GRN ${v.handwrittenGrnRef}). Asked by ${pending.requestedBy}: ${pending.reason}.${input.note ? ` Note: ${input.note}` : ''}` });
     db.idempotency[opts.idempotencyKey] = v;
     save(db);
     return clone(v);

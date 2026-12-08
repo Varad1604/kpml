@@ -434,6 +434,7 @@ pub(crate) fn api_routes() -> Router<Arc<AppState>> {
         .route("/receiving-visits/{id}/weighments", post(handlers::record_tare))
         .route("/receiving-visits/{id}/exit", post(handlers::record_exit))
         .route("/receiving-visits/{id}/grn-links", post(handlers::record_grn))
+        .route("/receiving-visits/{id}/grn-replacement-decisions", post(handlers::decide_grn_replacement))
         // QC (§5.4)
         .route("/qc/queue", get(handlers::get_qc_queue))
         .route("/qc/review-queue", get(handlers::get_qc_review_queue))
@@ -491,3 +492,6 @@ mod r9_batch2_test;
 #[cfg(test)]
 #[path = "r10_grn_test.rs"]
 mod r10_grn_test;
+#[cfg(test)]
+#[path = "r10_handwritten_grn_test.rs"]
+mod r10_handwritten_grn_test;

@@ -27,6 +27,7 @@ import { LatestQcSummary, NoDeductionNotice } from '../qc/QcReadings';
 import { Bi } from '../../components/ui/Bi';
 import { L } from '../../lib/i18n';
 import { DM_BADGE, DataManNotice, FromDataMan, QuickReasons, istInputFromIso, prefillOf } from '../dataman/DataManBits';
+import { GrnReplacementPanel } from '../receiving/GrnReplacementPanel';
 
 type Job = 'tare' | 'exit' | 'grn';
 const isJob = (x: string | null): x is Job => x === 'tare' || x === 'exit' || x === 'grn';
@@ -94,7 +95,7 @@ function JobTiles({ v, go }: { v: ReceivingVisit; go: (j: Job) => void }) {
       button: v.exitStatus === 'exited' ? undefined : v.tareWeight ? 'Correct empty weight' : 'Weigh empty truck' },
     { job: 'grn', icon: Receipt, title: 'Enter GRN No.',
       tone: grnRecorded ? 'done' : grnPending ? 'action' : 'waiting', status: grnRecorded ? 'Done' : grnPending ? 'To do' : 'Not yet',
-      detail: v.officialGrnRef ? <>GRN No. <span className="font-mono">{v.officialGrnRef}</span></> : v.handwrittenGrnRef ? <>Official GRN pending · handwritten GRN <span className="font-mono">{v.handwrittenGrnRef}</span></> : grnPending ? (prefillOf(v)?.grn ? <>DataMan GRN <span className="font-mono">{prefillOf(v)?.grn}</span> ready to confirm.</> : 'Waiting for DataMan to make the GRN.') : v.qcStatus === 'rejected' ? <Bi l={L.grnRejectedLoad} /> : <Bi l={L.grnNeedsQc} />,
+      detail: v.officialGrnRef ? <>GRN No. <span className="font-mono">{v.officialGrnRef}</span></> : v.pendingGrnReplacement ? <>Official GRN <span className="font-mono">{v.pendingGrnReplacement.officialGrnRef}</span> waiting for approval</> : v.handwrittenGrnRef ? <>Official GRN pending · handwritten GRN <span className="font-mono">{v.handwrittenGrnRef}</span></> : grnPending ? (prefillOf(v)?.grn ? <>DataMan GRN <span className="font-mono">{prefillOf(v)?.grn}</span> ready to confirm.</> : 'Waiting for DataMan to make the GRN.') : v.qcStatus === 'rejected' ? <Bi l={L.grnRejectedLoad} /> : <Bi l={L.grnNeedsQc} />,
       button: grnRecorded ? 'Correct GRN No.' : v.handwrittenGrnRef ? 'Link official GRN' : 'Enter GRN No.', disabled: !grnRecorded && !grnPending },
     { job: 'exit', icon: DoorOpen, title: 'Let truck out',
       tone: v.exitStatus === 'exited' ? 'done' : exitReady ? 'action' : 'waiting', status: v.exitStatus === 'exited' ? 'Done' : exitReady ? 'To do' : 'Not yet',
@@ -324,7 +325,27 @@ function GrnWizard({ v, onSaved, onReload, go }: JobProps) {
   const [errs, setErrs] = useState<Record<string, string>>({});
   const [done, setDone] = useState<string | null>(null);
   const w = useWrite();
+  // Round 10 R9-1: an official GRN over a handwritten GRN needs a reason and a Document Authority's approval.
+  const replacing = !isCorrection && !!v.handwrittenGrnRef;
+  const [replacementReason, setReplacementReason] = useState('');
+  const [sentForApproval, setSentForApproval] = useState<ReceivingVisit | null>(null);
+  // Round 10 R9-1: handwritten GRNs are offered only when the plant policy allows them.
+  const [allowHandwritten, setAllowHandwritten] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    void Promise.resolve(api.packageAllowsHandwrittenGrn?.() ?? false).then((allowed) => { if (alive) setAllowHandwritten(allowed); }, () => undefined);
+    return () => { alive = false; };
+  }, []);
 
+  if (sentForApproval) return (
+    <SuccessPanel title="Sent for approval" next="A Document Authority must approve the official GRN before it replaces the handwritten GRN."
+      actions={<ButtonLink to="/home" variant="secondary" size="lg">Back to Home</ButtonLink>}>
+      <p>GRN No. <span className="font-mono">{sentForApproval.pendingGrnReplacement?.officialGrnRef}</span> is waiting for approval.</p>
+    </SuccessPanel>
+  );
+  if (v.pendingGrnReplacement && !isCorrection) return (
+    <GrnReplacementPanel v={v} onDecided={onSaved} onReload={onReload} />
+  );
   if (done) return (
     <SuccessPanel title="GRN No. saved" next={v.exitStatus === 'exited' ? 'This truck is complete at the gate. The papers go into a document package.' : 'Let the truck out when it is ready.'}
       actions={<>
@@ -343,14 +364,18 @@ function GrnWizard({ v, onSaved, onReload, go }: JobProps) {
     }
     if (!verified) ex.verifiedInDataManByStaff = 'Confirm you checked this GRN in DataMan.';
     if (isCorrection && !reason.trim()) ex.correctionReason = 'Enter the reason for changing the GRN No.';
+    const why = replacementReason.trim();
+    if (replacing && (why.length < 10 || why.length > 300)) ex.replacementReason = 'Give the reason for replacing the handwritten GRN (10 to 300 characters).';
     setErrs(ex);
     if (!Object.keys(ex).length) setStep(1);
   }
   async function save() {
     const value = ref.trim();
     // Stored exactly as typed (opaque string, leading zeros and suffixes kept).
-    const res = await w.run('grn', (k) => api.recordGrn(v.id, { officialGrnRef: value, verifiedInDataManByStaff: verified, correctionReason: isCorrection ? reason : undefined }, { idempotencyKey: k, expectedVersion: v.version }));
-    if (res.ok) { setDone(value); onSaved(res.data); }
+    const res = await w.run('grn', (k) => api.recordGrn(v.id, { officialGrnRef: value, verifiedInDataManByStaff: verified, correctionReason: isCorrection ? reason : undefined,
+      ...(replacing ? { replacementReason: replacementReason.trim() } : {}) }, { idempotencyKey: k, expectedVersion: v.version }));
+    if (res.ok && res.data.pendingGrnReplacement) { setSentForApproval(res.data); onSaved(res.data); }
+    else if (res.ok) { setDone(value); onSaved(res.data); }
     else if (res.error?.code === 'VALIDATION_FAILED') { setErrs(res.error.fields); setStep(0); }
   }
 
@@ -366,7 +391,7 @@ function GrnWizard({ v, onSaved, onReload, go }: JobProps) {
           {v.handwrittenGrnRef} · {v.handwrittenGrnDate}
         </Alert>
       )}
-      {step === 0 && !isCorrection && !v.handwrittenGrnRef && !dmGrn && (
+      {step === 0 && !isCorrection && !v.handwrittenGrnRef && !dmGrn && allowHandwritten && (
         <Button type="button" variant="secondary" onClick={() => setShowHandwritten(true)}>Record handwritten GRN</Button>
       )}
       <StepIndicator steps={['GRN No.', 'Check and confirm']} current={step} />
@@ -382,6 +407,9 @@ function GrnWizard({ v, onSaved, onReload, go }: JobProps) {
               onChange={(e) => { setRef(e.target.value); setManual(true); setErrs((x) => ({ ...x, officialGrnRef: '' })); }} error={errs.officialGrnRef || undefined} />
             {isCorrection && <QuickReasons options={['GRN corrected in DataMan.', 'Wrong GRN picked earlier.']} onPick={setReason} />}
             {isCorrection && <TextAreaField label="Reason for correction" required rows={2} value={reason} onChange={(e) => setReason(e.target.value)} error={errs.correctionReason} {...(dmGrn ? { readOnly: true, badge: DM_BADGE } : {})} />}
+            {replacing && <TextAreaField label="Reason for replacing the handwritten GRN" required rows={2} maxLength={300} value={replacementReason}
+              hint="A Document Authority must approve the official GRN before it replaces the handwritten GRN."
+              onChange={(e) => { setReplacementReason(e.target.value); setErrs((x) => ({ ...x, replacementReason: '' })); }} error={errs.replacementReason || undefined} />}
             <CheckboxField checked={verified} onChange={setVerified} error={errs.verifiedInDataManByStaff}>{dmGrn ? 'Read directly from DataMan.' : 'I checked this GRN in DataMan myself.'}</CheckboxField>
           </StepPanel>
         ) : (
@@ -391,11 +419,12 @@ function GrnWizard({ v, onSaved, onReload, go }: JobProps) {
               { label: 'GRN No.', value: <span className="font-mono text-[20px]">{ref.trim()}</span> },
               { label: 'Checked in DataMan', value: verified ? 'Yes, by me' : 'No' },
               ...(isCorrection ? [{ label: 'Reason for correction', value: reason }] : []),
+              ...(replacing ? [{ label: 'Reason for replacing the handwritten GRN', value: replacementReason.trim() }] : []),
             ]} />
           </StepPanel>
         )}
         <WizardFooter onBack={step === 0 ? () => go(null) : () => setStep(0)} backLabel={step === 0 ? 'Cancel' : 'Back'} nextSubmits busy={w.busy === 'grn'}
-          nextLabel={step === 0 ? 'Next' : isCorrection ? 'Save corrected GRN' : 'Save GRN'} />
+          nextLabel={step === 0 ? 'Next' : isCorrection ? 'Save corrected GRN' : replacing ? 'Send for approval' : 'Save GRN'} />
       </SafeForm>
       <UnsavedChangesGuard when={!!ref && !w.busy && !done} message="The GRN No. has not been saved." />
     </>

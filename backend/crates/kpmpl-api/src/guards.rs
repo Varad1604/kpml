@@ -38,6 +38,9 @@ pub fn route_actions(method: &Method, route: &str) -> Option<&'static [&'static 
         ("POST", "/receiving-visits/{id}/weighments") => &["weighment.record"],
         ("POST", "/receiving-visits/{id}/exit") => &["movement.exit"],
         ("POST", "/receiving-visits/{id}/grn-links") => &["grn.record"],
+        // Round 10 R9-1: approving an official GRN over a handwritten GRN reuses the existing
+        // approval grant (Document Authority, Head Office); no role gains anything new.
+        ("POST", "/receiving-visits/{id}/grn-replacement-decisions") => &["erp.plant_head_approval"],
         ("POST", "/receiving-visits/{id}/qc-inspections") => &["qc.measure"],
         ("POST", "/qc-inspections/{inspection_id}/decisions") => &["qc.decide"],
         ("POST", "/admin/users")
@@ -277,6 +280,25 @@ mod tests {
         assert!(route_actions(&Method::GET, "/api/v1/receiving-visits").is_none());
         assert!(route_actions(&Method::POST, "/auth/login").is_none());
         assert!(route_actions(&Method::POST, "/document-packages/{id}/items/{category}/na-decision").is_some());
+    }
+
+    /// Round 10 R9-1: the GRN replacement decision reuses the existing approval grant and the
+    /// role matrix gives it to Document Authority and Head Office only.
+    #[test]
+    fn grn_replacement_decision_uses_the_existing_approval_grant() {
+        assert_eq!(
+            route_actions(&Method::POST, "/api/v1/receiving-visits/{id}/grn-replacement-decisions"),
+            Some(&["erp.plant_head_approval"][..])
+        );
+        let matrix: serde_json::Value =
+            serde_json::from_str(include_str!("../../../../frontend/src/auth/role-matrix.json")).unwrap_or_default();
+        let holders: Vec<&str> = matrix["roles"].as_object().map(|roles| {
+            roles.iter()
+                .filter(|(_, grants)| grants.as_array().is_some_and(|g| g.iter().any(|v| v == "erp.plant_head_approval")))
+                .map(|(role, _)| role.as_str())
+                .collect()
+        }).unwrap_or_default();
+        assert_eq!(holders, vec!["gate_doc_authority", "ho"]);
     }
 
     #[test]

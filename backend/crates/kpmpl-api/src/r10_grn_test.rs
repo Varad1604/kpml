@@ -188,6 +188,10 @@ where
 async fn r10_r8_1_migration_rekeys_and_flags_existing_duplicates(pool: PgPool) -> Result<(), Box<dyn std::error::Error>> {
     // Recreate the pre-Round-10 situation: GRNs that differ only in punctuation or O/0 were
     // accepted on different trucks. Drop the index, store them, then run the migration again.
+    // The Round 10 R9-1 claims triggers (later migration) depend on official_grn_key and would
+    // refuse the duplicates; they are not part of the pre-Round-10 state, so drop them here.
+    sqlx::raw_sql("DROP TRIGGER IF EXISTS trg_receiving_visits_grn_claims_update ON receiving_visits;
+        DROP TRIGGER IF EXISTS trg_receiving_visits_grn_claims_insert ON receiving_visits;").execute(&pool).await?;
     sqlx::query("DROP INDEX uq_receiving_visits_grn_key_fy").execute(&pool).await?;
     let mut ids = Vec::new();
     for (n, (grn, created, arrived)) in [

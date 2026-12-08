@@ -1603,45 +1603,121 @@ fn check_grn_text(field: &str, raw: &str) -> Result<(), ApiError> {
     Ok(())
 }
 
-/// R8-1: the official GRN is unique per financial year. Returns the 409 naming the other truck.
+/// R8-1 / Round 10 R9-1: a GRN key (kpmpl_domain::grn_key) is used by one truck per financial
+/// year, across official AND handwritten GRNs. A truck's own official GRN may equal its own
+/// handwritten GRN (the same paper), so the truck itself is left out. The advisory lock on the
+/// key serialises every API write of that key; the grn_key_claims primary key (migration
+/// 20261209000002) is the database backstop for anything else. Returns the 409 naming the
+/// other truck; `field` is the input field the error is reported on.
 async fn check_grn_unique(
     tx: &mut sqlx::PgConnection,
     visit_id: Uuid,
     fy: i32,
     reference: &str,
+    field: &str,
 ) -> Result<(), ApiError> {
     let Some(key) = kpmpl_domain::grn_key(reference) else { return Ok(()) };
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
         .bind(format!("grn:{fy}:{key}")).execute(&mut *tx).await
         .map_err(|_| accounting_database_error())?;
-    let other = sqlx::query_as::<_, (Uuid, String, String, Option<String>)>(
-        "SELECT id, vehicle_number, official_gate_entry_ref, official_grn_ref FROM receiving_visits
-         WHERE official_grn_key = $1 AND grn_fy = $2 AND id <> $3 ORDER BY created_at, id LIMIT 1",
+    let other = sqlx::query_as::<_, (Uuid, String, String, Option<String>, Option<String>, bool)>(
+        "SELECT id, vehicle_number, official_gate_entry_ref, official_grn_ref, handwritten_grn_ref,
+                official_grn_key IS NOT DISTINCT FROM $1 AS official
+         FROM receiving_visits
+         WHERE grn_fy = $2 AND id <> $3 AND (official_grn_key = $1 OR handwritten_grn_key = $1)
+         ORDER BY created_at, id LIMIT 1",
     )
     .bind(&key).bind(fy).bind(visit_id)
     .fetch_optional(&mut *tx).await
     .map_err(|_| accounting_database_error())?;
     match other {
         None => Ok(()),
-        Some((other_id, vehicle, gate_ref, other_ref)) => Err(grn_in_use(reference, fy, other_id, &vehicle, &gate_ref, other_ref.as_deref())),
+        Some((other_id, vehicle, gate_ref, official_ref, handwritten_ref, official)) => {
+            let (other_ref, kind) = if official { (official_ref, "official") } else { (handwritten_ref, "handwritten") };
+            Err(grn_in_use(reference, fy, other_id, &vehicle, &gate_ref, other_ref.as_deref(), kind, field))
+        }
     }
 }
 
-fn grn_in_use(reference: &str, fy: i32, other_id: Uuid, vehicle: &str, gate_ref: &str, other_ref: Option<&str>) -> ApiError {
+#[allow(clippy::too_many_arguments)]
+fn grn_in_use(reference: &str, fy: i32, other_id: Uuid, vehicle: &str, gate_ref: &str, other_ref: Option<&str>, kind: &str, field: &str) -> ApiError {
     let label = kpmpl_domain::financial_year_label(fy);
+    let as_kind = if kind == "handwritten" { " as its handwritten GRN" } else { "" };
     ApiError::new(
         "GRN_ALREADY_USED",
-        &format!("GRN {reference} is already linked to truck {vehicle} (Gate Entry No. {gate_ref}) in FY {label}. Check the GRN No. in DataMan."),
+        &format!("GRN {reference} is already linked to truck {vehicle} (Gate Entry No. {gate_ref}){as_kind} in FY {label}. Check the GRN No. in DataMan."),
         409,
     )
-    .with_fields(HashMap::from([("officialGrnRef".to_string(), format!("Already used on truck {vehicle}."))]))
+    .with_fields(HashMap::from([(field.to_string(), format!("Already used on truck {vehicle}."))]))
     .with_meta(json!({
         "otherVisitId": other_id,
         "otherVehicleNumber": vehicle,
         "otherGateEntryRef": gate_ref,
         "otherGrnRef": other_ref,
+        "otherGrnKind": kind,
         "financialYear": label,
     }))
+}
+
+/// A GRN write that lost a race: the unique index or the cross-kind claims table refused it.
+fn grn_clash(saved: &Result<sqlx::postgres::PgRow, sqlx::Error>, reference: &str, fy: i32, field: &str) -> Option<ApiError> {
+    match saved {
+        Err(sqlx::Error::Database(db))
+            if matches!(db.constraint(), Some("uq_receiving_visits_grn_key_fy" | "uq_grn_key_claims_key_fy")) =>
+        {
+            Some(ApiError::new(
+                "GRN_ALREADY_USED",
+                &format!("GRN {reference} is already linked to another truck in FY {}. Check the GRN No. in DataMan.", kpmpl_domain::financial_year_label(fy)),
+                409,
+            ).with_fields(HashMap::from([(field.to_string(), "Already used on another truck.".to_string())])))
+        }
+        _ => None,
+    }
+}
+
+/// Round 10 R9-1: the handwritten GRN No. as written on the slip: plain ASCII, 3-20 characters,
+/// letters, digits, - / . and single spaces, starting with a letter or digit, with at least one
+/// digit. Returns the trimmed value.
+fn check_handwritten_grn_format(raw: &str) -> Result<String, ApiError> {
+    let value = raw.trim();
+    let ok = raw.is_ascii()
+        && (3..=20).contains(&value.len())
+        && value.bytes().next().is_some_and(|b| b.is_ascii_alphanumeric())
+        && value.bytes().any(|b| b.is_ascii_digit())
+        && value.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'/' | b'.' | b' '))
+        && !value.contains("  ");
+    if ok {
+        Ok(value.to_owned())
+    } else {
+        Err(accounting_field_error(
+            "handwrittenGrnRef",
+            "Enter the handwritten GRN No. as written on the slip: 3 to 20 characters (letters, digits, - / . and single spaces), starting with a letter or digit and with at least one digit.",
+        ))
+    }
+}
+
+/// Round 10 R9-1: audit row for a handwritten-GRN replacement request or decision.
+async fn audit_grn_replacement(
+    tx: &mut sqlx::PgConnection,
+    user: &User,
+    headers: &HeaderMap,
+    visit_id: Uuid,
+    action: &str,
+    new_state: serde_json::Value,
+) -> Result<(), ApiError> {
+    sqlx::query(
+        "INSERT INTO audit_events (event_type, user_id, resource_type, resource_id, action, new_state, ip_address, user_agent)
+         VALUES ('receiving', $1, 'receiving_visit', $2, $3, $4, $5, $6)",
+    )
+    .bind(Uuid::parse_str(&user.id).ok())
+    .bind(visit_id.to_string())
+    .bind(action)
+    .bind(new_state.to_string())
+    .bind(client_ip(headers))
+    .bind(headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok()).map(|v| v.chars().take(200).collect::<String>()))
+    .execute(&mut *tx).await
+    .map_err(|_| accounting_database_error())?;
+    Ok(())
 }
 
 pub(crate) async fn approved_master_values(pool: &PgPool, kind: &str) -> Result<Vec<String>, ApiError> {
@@ -2309,28 +2385,55 @@ pub async fn record_grn(
     }
     let handwritten: Option<String> = visit.get("handwritten_grn_ref");
     let now = chrono::Utc::now();
+    let fy: i32 = visit.try_get("grn_fy").unwrap_or_else(|_| kpmpl_domain::financial_year(now));
+    let mut status = 200;
     let (saved, action, detail) = match input {
         RecordGrnInput::Handwritten { handwritten_grn_ref, handwritten_grn_date } => {
+            // Round 10 R9-1 (a): the plant policy decides whether handwritten GRNs are used at all.
+            if !state.package_allows_handwritten_grn {
+                return err(ApiError::new(
+                    "HANDWRITTEN_GRN_DISABLED",
+                    "Handwritten GRNs are switched off for this plant. Record the official GRN No. from DataMan.",
+                    422,
+                ).with_fields(HashMap::from([(
+                    "handwrittenGrnRef".to_string(),
+                    "Handwritten GRNs are switched off for this plant.".to_string(),
+                )])));
+            }
             if handwritten.is_some() {
                 return err(gate_rule("A handwritten GRN is already recorded for this truck."));
             }
-            let reference = handwritten_grn_ref.trim();
-            if !valid_gate_text(reference, 40) {
-                return err(accounting_field_error("handwrittenGrnRef", "Enter a handwritten GRN number of up to 40 characters."));
-            }
+            // Round 10 R9-1 (b): format rule.
+            let reference = match check_handwritten_grn_format(&handwritten_grn_ref) {
+                Ok(reference) => reference,
+                Err(error) => return err(error),
+            };
+            // Round 10 R9-1 (d): dated between the truck's arrival day and today (IST), inclusive.
             let ist = chrono::FixedOffset::east_opt(5 * 3600 + 30 * 60).expect("valid offset");
             let today = now.with_timezone(&ist).date_naive();
+            let arrived = visit.try_get::<Option<chrono::DateTime<chrono::Utc>>, _>("arrived_at").ok().flatten()
+                .or_else(|| visit.try_get::<chrono::DateTime<chrono::Utc>, _>("created_at").ok())
+                .unwrap_or(now);
+            let arrival_day = arrived.with_timezone(&ist).date_naive();
+            let window = format!("between the truck's arrival ({}) and today ({})", arrival_day.format("%d %b %Y"), today.format("%d %b %Y"));
             let date = match chrono::NaiveDate::parse_from_str(&handwritten_grn_date, "%Y-%m-%d") {
-                Ok(date) if date <= today => date,
-                _ => return err(accounting_field_error("handwrittenGrnDate", "Enter a valid date on or before today.")),
+                Ok(date) if date >= arrival_day && date <= today => date,
+                _ => return err(accounting_field_error("handwrittenGrnDate", &format!("Enter the date on the handwritten GRN, {window}."))),
             };
+            // Round 10 R9-1 (c): unique across handwritten and official GRNs per financial year.
+            if let Err(error) = check_grn_unique(&mut tx, id_uuid, fy, &reference, "handwrittenGrnRef").await {
+                return err(error);
+            }
             let saved = sqlx::query(
                 "UPDATE receiving_visits SET grn_status = 'handwritten_recorded', handwritten_grn_ref = $1, handwritten_grn_date = $2,
                     updated_at = $3, version = version + 1 WHERE id = $4 RETURNING *",
-            ).bind(reference).bind(date).bind(now).bind(id_uuid).fetch_one(&mut *tx).await;
+            ).bind(&reference).bind(date).bind(now).bind(id_uuid).fetch_one(&mut *tx).await;
+            if let Some(error) = grn_clash(&saved, &reference, fy, "handwrittenGrnRef") {
+                return err(error);
+            }
             (saved, "handwritten_grn_recorded", format!("{reference} dated {date}"))
         }
-        RecordGrnInput::Official { official_grn_ref, verified_in_data_man_by_staff } => {
+        RecordGrnInput::Official { official_grn_ref, verified_in_data_man_by_staff, replacement_reason } => {
             if !verified_in_data_man_by_staff {
                 return err(gate_rule("Confirm the GRN in DataMan before recording it."));
             }
@@ -2342,6 +2445,24 @@ pub async fn record_grn(
             if let Err(error) = check_grn_text("officialGrnRef", &official_grn_ref) {
                 return err(error);
             }
+            // Round 10 R9-1 (e): an official GRN over a handwritten GRN needs a reason and a
+            // Document Authority's approval; it is held as a pending replacement until then.
+            let replacement = match &handwritten {
+                None => None,
+                Some(_) => {
+                    if visit.try_get::<Option<String>, _>("grn_replacement_ref").ok().flatten().is_some() {
+                        return err(gate_rule("An official GRN for this truck is already waiting for approval."));
+                    }
+                    match replacement_reason.as_deref().map(|reason| clean_text(reason, 10, 300, false)) {
+                        Some(Ok(reason)) => Some(reason),
+                        Some(Err(message)) => return err(accounting_field_error("replacementReason", &message)),
+                        None => return err(accounting_field_error(
+                            "replacementReason",
+                            "This truck has a handwritten GRN. Give the reason for replacing it with the official GRN (10 to 300 characters); a Document Authority must approve it.",
+                        )),
+                    }
+                }
+            };
             // R4-G5: for a DataMan truck the GRN No. must be the one DataMan holds (read-only check).
             let gate_ref: String = visit.get("official_gate_entry_ref");
             if crate::dataman_checks::is_dataman_gate_ref(&gate_ref) {
@@ -2353,30 +2474,47 @@ pub async fn record_grn(
                     return err(error);
                 }
             }
-            // R8-1: unique per financial year, compared on letters and digits only (O read as 0).
-            let fy: i32 = visit.try_get("grn_fy").unwrap_or_else(|_| kpmpl_domain::financial_year(now));
-            if let Err(error) = check_grn_unique(&mut tx, id_uuid, fy, reference).await {
+            // R8-1: unique per financial year, compared on letters and digits only (O read as 0),
+            // across official and handwritten GRNs (Round 10 R9-1).
+            if let Err(error) = check_grn_unique(&mut tx, id_uuid, fy, reference, "officialGrnRef").await {
                 return err(error);
             }
-            let saved = sqlx::query(
-                "UPDATE receiving_visits SET grn_status = 'reference_recorded', official_grn_ref = $1,
-                    updated_at = $2, version = version + 1 WHERE id = $3 RETURNING *",
-            ).bind(reference).bind(now).bind(id_uuid).fetch_one(&mut *tx).await;
-            // A clash that slipped past the check (e.g. a DataMan sync in between) hits the unique index.
-            if let Err(sqlx::Error::Database(db)) = &saved {
-                if db.constraint() == Some("uq_receiving_visits_grn_key_fy") {
-                    return err(ApiError::new(
-                        "GRN_ALREADY_USED",
-                        &format!("GRN {reference} is already linked to another truck in FY {}. Check the GRN No. in DataMan.", kpmpl_domain::financial_year_label(fy)),
-                        409,
-                    ));
+            match (replacement, handwritten) {
+                (Some(reason), Some(previous)) => {
+                    let saved = sqlx::query(
+                        "UPDATE receiving_visits SET grn_replacement_ref = $1, grn_replacement_reason = $2,
+                            grn_replacement_requested_by = $3, grn_replacement_requested_by_name = $4,
+                            grn_replacement_requested_at = $5, updated_at = $5, version = version + 1
+                         WHERE id = $6 RETURNING *",
+                    ).bind(reference).bind(&reason).bind(&user.id).bind(&user.display_name).bind(now).bind(id_uuid)
+                    .fetch_one(&mut *tx).await;
+                    if let Err(error) = audit_grn_replacement(&mut tx, &user, &headers, id_uuid, "receiving.grn_replacement_requested", json!({
+                        "officialGrnRef": reference, "handwrittenGrnRef": previous, "reason": reason,
+                    })).await {
+                        return err(error);
+                    }
+                    status = 202;
+                    (saved, "grn_replacement_requested", format!(
+                        "Official GRN {reference} to replace handwritten GRN {previous}. Reason: {reason}. Waiting for Document Authority approval."
+                    ))
+                }
+                (_, previous) => {
+                    let saved = sqlx::query(
+                        "UPDATE receiving_visits SET grn_status = 'reference_recorded', official_grn_ref = $1,
+                            updated_at = $2, version = version + 1 WHERE id = $3 RETURNING *",
+                    ).bind(reference).bind(now).bind(id_uuid).fetch_one(&mut *tx).await;
+                    // A clash that slipped past the check (e.g. a DataMan sync in between) hits the
+                    // unique index or the claims table.
+                    if let Some(error) = grn_clash(&saved, reference, fy, "officialGrnRef") {
+                        return err(error);
+                    }
+                    let detail = match previous {
+                        Some(previous) => format!("Official GRN {reference} linked to handwritten GRN {previous}"),
+                        None => reference.to_owned(),
+                    };
+                    (saved, "grn_recorded", detail)
                 }
             }
-            let detail = match handwritten {
-                Some(previous) => format!("Official GRN {reference} linked to handwritten GRN {previous}"),
-                None => reference.to_owned(),
-            };
-            (saved, "grn_recorded", detail)
         }
     };
     let row = match saved {
@@ -2386,6 +2524,140 @@ pub async fn record_grn(
             return err(accounting_database_error());
         }
     };
+    if let Err(error) = add_timeline_event_tx(&mut tx, Some(&id_uuid), None, &user.display_name, action, Some(&detail), "app").await {
+        tracing::error!(%error, "Timeline write failed");
+        return err(accounting_database_error());
+    }
+    let Some(visit) = row_to_visit(&row) else { return err(accounting_database_error()) };
+    let Ok(body) = serde_json::to_string(&DataEnvelope { data: visit }) else { return err(accounting_database_error()) };
+    if let Err(error) = idempotency_store(&mut *tx, &user.id, "POST", &path, &key, status, &body).await {
+        return err(error);
+    }
+    if tx.commit().await.is_err() {
+        return err(accounting_database_error());
+    }
+    replay_idempotent_response(status, &body)
+}
+
+/// POST /receiving-visits/{id}/grn-replacement-decisions
+///
+/// Round 10 R9-1 (e): approve or reject an official GRN waiting to replace a handwritten GRN.
+/// Approvers hold the existing `erp.plant_head_approval` grant (Document Authority and Head
+/// Office); nobody approves their own request. Approval re-runs the GRN checks inside this
+/// transaction and applies the official GRN; rejection clears the request. Both are audited and
+/// written to the truck's timeline.
+pub async fn decide_grn_replacement(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    ApiJson(input): ApiJson<GrnReplacementDecisionInput>,
+) -> Response {
+    let user = match require_user(State(state.clone()), headers.clone()).await {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
+    if let Err(error) = authorize(&user, "erp.plant_head_approval") {
+        return err(error);
+    }
+    let id_uuid = match Uuid::parse_str(&id) {
+        Ok(u) => u,
+        Err(_) => return err(not_found()),
+    };
+    let (path, key) = match check_write_headers(&Method::POST, &headers) {
+        Ok((path, Some(key))) => (path, key),
+        Ok(_) => return err(accounting_field_error("idempotencyKey", "Provide an Idempotency-Key.")),
+        Err(error) => return err(error),
+    };
+    let approve = match input.decision.as_str() {
+        "approve" => true,
+        "reject" => false,
+        _ => return err(accounting_field_error("decision", "Choose approve or reject.")),
+    };
+    let note = match input.note.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+        None => None,
+        Some(note) => match clean_text(note, 1, 300, false) {
+            Ok(note) => Some(note),
+            Err(message) => return err(accounting_field_error("note", &message)),
+        },
+    };
+    let Ok(mut tx) = state.pool.begin().await else { return err(accounting_database_error()) };
+    let visit = match lock_gate_visit(&mut tx, id_uuid, &HeaderMap::new()).await {
+        Ok(visit) => visit,
+        Err(error) => return err(error),
+    };
+    match idempotency_check(&mut *tx, &user.id, "POST", &path, &key).await {
+        Ok(Some((status, body))) => return replay_idempotent_response(status, &body),
+        Ok(None) => {}
+        Err(error) => return err(error),
+    }
+    if let Err(error) = check_visit_version(&visit, &headers) {
+        return err(error);
+    }
+    let Some(requested) = visit.try_get::<Option<String>, _>("grn_replacement_ref").ok().flatten() else {
+        return err(gate_rule("No official GRN is waiting for approval on this truck."));
+    };
+    let requested_by: String = visit.try_get::<Option<String>, _>("grn_replacement_requested_by").ok().flatten().unwrap_or_default();
+    let requested_by_name: String = visit.try_get::<Option<String>, _>("grn_replacement_requested_by_name").ok().flatten().unwrap_or_default();
+    let reason: String = visit.try_get::<Option<String>, _>("grn_replacement_reason").ok().flatten().unwrap_or_default();
+    let handwritten: String = visit.try_get::<Option<String>, _>("handwritten_grn_ref").ok().flatten().unwrap_or_default();
+    if approve && requested_by == user.id {
+        return err(ApiError::new(
+            "SELF_APPROVAL_NOT_ALLOWED",
+            "You asked for this GRN replacement, so another Document Authority must approve it.",
+            403,
+        ));
+    }
+    let now = chrono::Utc::now();
+    let fy: i32 = visit.try_get("grn_fy").unwrap_or_else(|_| kpmpl_domain::financial_year(now));
+    let note_text = note.as_deref().map(|n| format!(" Note: {n}")).unwrap_or_default();
+    let (saved, action, detail, audit_action) = if approve {
+        let existing: Option<String> = visit.get("official_grn_ref");
+        if visit.get::<String, _>("grn_status") == "reference_recorded" && existing.as_deref().is_some_and(|v| !v.trim().is_empty()) {
+            return err(gate_rule("An official GRN is already recorded for this truck."));
+        }
+        if let Err(error) = check_grn_text("officialGrnRef", &requested) {
+            return err(error);
+        }
+        if let Err(error) = check_grn_unique(&mut tx, id_uuid, fy, &requested, "officialGrnRef").await {
+            return err(error);
+        }
+        let saved = sqlx::query(
+            "UPDATE receiving_visits SET grn_status = 'reference_recorded', official_grn_ref = grn_replacement_ref,
+                grn_replacement_ref = NULL, grn_replacement_reason = NULL, grn_replacement_requested_by = NULL,
+                grn_replacement_requested_by_name = NULL, grn_replacement_requested_at = NULL,
+                updated_at = $1, version = version + 1 WHERE id = $2 RETURNING *",
+        ).bind(now).bind(id_uuid).fetch_one(&mut *tx).await;
+        if let Some(error) = grn_clash(&saved, &requested, fy, "officialGrnRef") {
+            return err(error);
+        }
+        (saved, "grn_recorded", format!(
+            "Official GRN {requested} replaces handwritten GRN {handwritten}. Asked by {requested_by_name}: {reason}. Approved by {}.{note_text}",
+            user.display_name
+        ), "receiving.grn_replacement_approved")
+    } else {
+        let saved = sqlx::query(
+            "UPDATE receiving_visits SET grn_replacement_ref = NULL, grn_replacement_reason = NULL, grn_replacement_requested_by = NULL,
+                grn_replacement_requested_by_name = NULL, grn_replacement_requested_at = NULL,
+                updated_at = $1, version = version + 1 WHERE id = $2 RETURNING *",
+        ).bind(now).bind(id_uuid).fetch_one(&mut *tx).await;
+        (saved, "grn_replacement_rejected", format!(
+            "Official GRN {requested} to replace handwritten GRN {handwritten} was not approved by {}.{note_text}",
+            user.display_name
+        ), "receiving.grn_replacement_rejected")
+    };
+    let row = match saved {
+        Ok(row) => row,
+        Err(error) => {
+            tracing::error!(%error, "GRN replacement decision could not be saved");
+            return err(accounting_database_error());
+        }
+    };
+    if let Err(error) = audit_grn_replacement(&mut tx, &user, &headers, id_uuid, audit_action, json!({
+        "officialGrnRef": requested, "handwrittenGrnRef": handwritten, "reason": reason,
+        "requestedBy": requested_by, "requestedByName": requested_by_name, "note": note,
+    })).await {
+        return err(error);
+    }
     if let Err(error) = add_timeline_event_tx(&mut tx, Some(&id_uuid), None, &user.display_name, action, Some(&detail), "app").await {
         tracing::error!(%error, "Timeline write failed");
         return err(accounting_database_error());
@@ -5984,6 +6256,13 @@ fn row_to_visit(r: &sqlx::postgres::PgRow) -> Option<ReceivingVisit> {
         official_grn_ref: r.try_get("official_grn_ref").ok().flatten(),
         handwritten_grn_ref: r.try_get("handwritten_grn_ref").ok().flatten(),
         handwritten_grn_date: r.try_get::<Option<chrono::NaiveDate>, _>("handwritten_grn_date").ok().flatten().map(|date| date.to_string()),
+        pending_grn_replacement: r.try_get::<Option<String>, _>("grn_replacement_ref").ok().flatten().map(|official_grn_ref| PendingGrnReplacement {
+            official_grn_ref,
+            reason: r.try_get::<Option<String>, _>("grn_replacement_reason").ok().flatten().unwrap_or_default(),
+            requested_by_id: r.try_get::<Option<String>, _>("grn_replacement_requested_by").ok().flatten().unwrap_or_default(),
+            requested_by: r.try_get::<Option<String>, _>("grn_replacement_requested_by_name").ok().flatten().unwrap_or_default(),
+            requested_at: r.try_get::<Option<chrono::DateTime<chrono::Utc>>, _>("grn_replacement_requested_at").ok().flatten().map(|dt| dt.to_rfc3339()),
+        }),
         physical_exit_at: r.try_get::<Option<chrono::DateTime<chrono::Utc>>, _>("physical_exit_at").ok().flatten().map(|dt| dt.to_rfc3339()),
         created_at: r.try_get::<chrono::DateTime<chrono::Utc>, _>("created_at").ok()?.to_rfc3339(),
         created_by: display_user(&r.try_get::<String, _>("created_by").ok()?),

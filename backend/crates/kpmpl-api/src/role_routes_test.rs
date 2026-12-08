@@ -59,6 +59,23 @@ async fn seed_package_visit(pool: &PgPool) -> sqlx::Result<Uuid> {
     Ok(id)
 }
 
+/// Round 10 R9-1: a second Document Authority to approve an official GRN over a handwritten GRN.
+async fn second_approver(server: &TestServer, pool: &PgPool, username: &str) -> Result<String, Box<dyn std::error::Error>> {
+    let salt = Uuid::now_v7().to_string();
+    let hash = auth::hash_password("Initial role test password", &salt).map_err(|error| error.to_string())?;
+    sqlx::query("INSERT INTO users (username,password_hash,password_salt,display_name,roles_json) VALUES ($1,$2,$3,$1,'[\"gate_doc_authority\"]')")
+        .bind(username).bind(&hash).bind(&salt).execute(pool).await?;
+    let login = server.post("/api/v1/auth/login")
+        .add_header("host", "kpmpl.test").add_header("forwarded", "proto=https").add_header("x-requested-with", "kpmpl-web")
+        .json(&json!({"username": username, "password": "Initial role test password"})).await;
+    login.assert_status_ok();
+    let cookie = login.headers().get_all("set-cookie").iter().find_map(|h| match h.to_str() {
+        Ok(v) if v.starts_with(auth::COOKIE_NAME) => Some(v.split(';').next().unwrap_or_default().to_string()),
+        _ => None,
+    });
+    Ok(cookie.ok_or("secure session cookie")?)
+}
+
 // Requires DATABASE_URL for a disposable PostgreSQL server with CREATE DATABASE permission.
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore = "requires a disposable PostgreSQL server"]
@@ -784,7 +801,7 @@ async fn audited_write_role_matrix(pool: PgPool) -> Result<(), Box<dyn std::erro
                 let visit = Uuid::now_v7();
                 sqlx::query("INSERT INTO receiving_visits(id, official_gate_entry_ref, vehicle_number,
                     supplier_display_name, material_display_name, created_by, qc_status, exit_status, grn_status, handwritten_grn_ref, handwritten_grn_date)
-                    VALUES ($1,$2,'QA-R64','QA-R64-supplier','WASTE KRAFT','QA-R64-gate','accepted','exited','handwritten_recorded','QA-R64-paper',current_date)")
+                    VALUES ($1,$2,'QA-R64','QA-R64-supplier','WASTE KRAFT','QA-R64-gate','accepted','exited','handwritten_recorded','QA-R64-paper-' || $1::text,current_date)")
                     .bind(visit).bind(format!("QA-R64-{visit}")).execute(&pool).await?;
                 let app = if allow_paper { &override_server } else { &server };
                 let package = || app.post("/api/v1/document-packages").add_header("cookie", &cookie)
@@ -794,9 +811,17 @@ async fn audited_write_role_matrix(pool: PgPool) -> Result<(), Box<dyn std::erro
                     let denied = package().await;
                     denied.assert_status(StatusCode::CONFLICT);
                     assert_eq!(denied.json::<Value>()["error"]["message"], "Record the official GRN No. from DataMan for every truck before making a package.");
+                    // Round 10 R9-1: an official GRN over a handwritten GRN needs a reason and another
+                    // Document Authority's approval.
                     let official = app.post(&format!("/api/v1/receiving-visits/{visit}/grn-links")).add_header("cookie",&cookie)
                         .add_header("x-requested-with","kpmpl-web").add_header("idempotency-key",Uuid::now_v7().to_string())
-                        .add_header("if-match","1").json(&json!({"officialGrnRef":"QA-R64-official","verifiedInDataManByStaff":true})).await;
+                        .add_header("if-match","1").json(&json!({"officialGrnRef":"QA-R64-official","verifiedInDataManByStaff":true,
+                            "replacementReason":"Official GRN made in DataMan"})).await;
+                    official.assert_status(StatusCode::ACCEPTED);
+                    let approver = second_approver(app, &pool, "role-test-approver-r64").await?;
+                    let official = app.post(&format!("/api/v1/receiving-visits/{visit}/grn-replacement-decisions")).add_header("cookie",&approver)
+                        .add_header("x-requested-with","kpmpl-web").add_header("idempotency-key",Uuid::now_v7().to_string())
+                        .add_header("if-match","2").json(&json!({"decision":"approve"})).await;
                     official.assert_status_ok();
                     assert_eq!(official.json::<Value>()["data"]["grnStatus"], "reference_recorded");
                 }
@@ -920,10 +945,19 @@ async fn audited_write_role_matrix(pool: PgPool) -> Result<(), Box<dyn std::erro
                     .add_header("if-match", version)
                     .json(&body)
             };
-            let date = (now - chrono::Duration::days(1)).date_naive().to_string();
+            // Round 10 R9-1: handwritten GRNs need the plant policy on, and a date between the
+            // truck's arrival day and today (IST).
+            let date = (now + chrono::Duration::minutes(330)).date_naive().to_string();
             let initial = server.get(&format!("/api/v1/receiving-visits/{paper_visit}")).add_header("cookie", &cookie).await;
             assert_eq!(initial.json::<Value>()["data"]["grnStatus"], "not_recorded");
-            let paper = link_grn("1", json!({"handwrittenGrnRef":"PAPER-007","handwrittenGrnDate":date})).await;
+            link_grn("1", json!({"handwrittenGrnRef":"PAPER-007","handwrittenGrnDate":date})).await
+                .assert_status(StatusCode::UNPROCESSABLE_ENTITY);
+            let paper = override_server.post(&format!("/api/v1/receiving-visits/{paper_visit}/grn-links"))
+                .add_header("cookie", &cookie)
+                .add_header("x-requested-with", "kpmpl-web")
+                .add_header("idempotency-key", Uuid::now_v7().to_string())
+                .add_header("if-match", "1")
+                .json(&json!({"handwrittenGrnRef":"PAPER-007","handwrittenGrnDate":date})).await;
             paper.assert_status_ok();
             let data = paper.json::<Value>();
             assert_eq!(data["data"]["handwrittenGrnRef"], "PAPER-007");
@@ -939,7 +973,15 @@ async fn audited_write_role_matrix(pool: PgPool) -> Result<(), Box<dyn std::erro
                 .await.assert_status_ok();
             link_grn("3", json!({"officialGrnRef":"DM-094","verifiedInDataManByStaff":false}))
                 .await.assert_status(StatusCode::CONFLICT);
-            let reconciled = link_grn("3", json!({"officialGrnRef":"DM-094","verifiedInDataManByStaff":true})).await;
+            link_grn("3", json!({"officialGrnRef":"DM-094","verifiedInDataManByStaff":true,
+                "replacementReason":"Official GRN made in DataMan"})).await.assert_status(StatusCode::ACCEPTED);
+            let approver = second_approver(&server, &pool, "role-test-approver-paper").await?;
+            let reconciled = server.post(&format!("/api/v1/receiving-visits/{paper_visit}/grn-replacement-decisions"))
+                .add_header("cookie", &approver)
+                .add_header("x-requested-with", "kpmpl-web")
+                .add_header("idempotency-key", Uuid::now_v7().to_string())
+                .add_header("if-match", "4")
+                .json(&json!({"decision":"approve"})).await;
             reconciled.assert_status_ok();
             let data = reconciled.json::<Value>();
             assert_eq!(data["data"]["grnStatus"], "reference_recorded");

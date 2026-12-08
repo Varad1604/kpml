@@ -52,6 +52,8 @@ export const SERVER_CODE_ALIASES: Readonly<Record<string, ApiErrorCode>> = {
   PRECONDITION_REQUIRED: 'VERSION_CONFLICT', RATE_LIMITED: 'DOMAIN_RULE', PASSWORD_CHANGE_REQUIRED: 'FORBIDDEN',
   NA_PENDING_APPROVAL: 'DOMAIN_RULE', IDEMPOTENCY_KEY_REUSED: 'DOMAIN_RULE', WEIGHT_CORRECTION_NOT_ALLOWED: 'VALIDATION_FAILED',
   DATAMAN_UNAVAILABLE: 'NETWORK_UNAVAILABLE', DATAMAN_NOT_FOUND: 'VALIDATION_FAILED', GRN_MISMATCH: 'DOMAIN_RULE', GRN_NOT_IN_DATAMAN: 'DOMAIN_RULE',
+  // Round 10 R9-1.
+  HANDWRITTEN_GRN_DISABLED: 'VALIDATION_FAILED', SELF_APPROVAL_NOT_ALLOWED: 'FORBIDDEN',
   BAD_REQUEST: 'VALIDATION_FAILED', BAD_QUERY: 'VALIDATION_FAILED', METHOD_NOT_ALLOWED: 'SERVER_ERROR', PAYLOAD_TOO_LARGE: 'VALIDATION_FAILED', UNSUPPORTED_MEDIA_TYPE: 'VALIDATION_FAILED',
 };
 const isKnownCode = (c: unknown): c is ApiErrorCode => typeof c === 'string' && (KNOWN_ERROR_CODES as readonly string[]).includes(c);
@@ -300,6 +302,7 @@ export function createHttpAdapter(deps: HttpAdapterDeps): ReceivingApi {
       }),
     recordExit: (id, input, o) => call<ReceivingVisit>('POST', `/receiving-visits/${enc(id)}/exit`, { json: input, ...v(o) }),
     recordGrn: (id, input, o) => call<ReceivingVisit>('POST', `/receiving-visits/${enc(id)}/grn-links`, { json: input, ...v(o) }),
+    decideGrnReplacement: (id, input, o) => call<ReceivingVisit>('POST', `/receiving-visits/${enc(id)}/grn-replacement-decisions`, { json: input, ...v(o) }),
 
     /* ---- 5.4 QC ---- */
     qcPage: q => call<WorkPage<QcQueueItem>>('GET', `/qc/queue${qs(q)}`),

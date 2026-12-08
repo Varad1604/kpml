@@ -7,7 +7,7 @@
 import type {
   AccountingAction, AccountingChecksInput, AttachFileInput, ChangePasswordInput, CorrectVisitInput, CreatedUser, CreatePackageInput, CreateReceivingVisitInput, CreateUserInput,
   DocCategory, DocumentPackageView, ErpMilestoneInput, OverviewData, Page, QcInspection, QcQueueItem,
-  QcDecisionInput, QcSubmitInput, ReceivingVisit, RecordExitInput, RecordGrnInput, RecordTareInput,
+  GrnReplacementDecisionInput, QcDecisionInput, QcSubmitInput, ReceivingVisit, RecordExitInput, RecordGrnInput, RecordTareInput,
   ReferenceData, TemporaryPasswordResult, VisitCounts, DataManGateEntry, DataManPrefillData, TimelineEvent, UpdatePackageInput, UpdateUserInput, User, VisitListQuery,
 } from '../domain/types';
 
@@ -52,6 +52,8 @@ export interface ReceivingApi {
   recordTare(id: string, input: RecordTareInput, opts: VersionedWrite): Promise<ReceivingVisit>;
   recordExit(id: string, input: RecordExitInput, opts: VersionedWrite): Promise<ReceivingVisit>;
   recordGrn(id: string, input: RecordGrnInput, opts: VersionedWrite): Promise<ReceivingVisit>;
+  /** Round 10 R9-1: approve or reject an official GRN waiting to replace a handwritten GRN. */
+  decideGrnReplacement(id: string, input: GrnReplacementDecisionInput, opts: VersionedWrite): Promise<ReceivingVisit>;
 
   // QC
   getQcQueue(): Promise<QcQueueItem[]>;

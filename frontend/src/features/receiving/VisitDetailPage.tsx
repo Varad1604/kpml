@@ -18,6 +18,7 @@ import { Timeline } from '../../components/ui/Timeline';
 import { TruckTracker } from '../../components/ui/TruckTracker';
 import { buildTracker, trackerTrucks } from '../../domain/journey';
 import { NoDeductionNotice, QcHistory } from '../qc/QcReadings';
+import { GrnReplacementPanel } from './GrnReplacementPanel';
 
 const kg = (q: { value: string; unit: string } | null) => (q ? formatDecimal(q.value) : null);
 
@@ -58,6 +59,7 @@ export function VisitDetailPage() {
       {notice && <Alert tone="success" className="mb-8">{notice}</Alert>}
       {isGrnBeforeQc(v) && <Alert tone="warning" title={GRN_BEFORE_QC_LABEL} className="mb-8">{GRN_BEFORE_QC_TEXT}</Alert>}
       <DataManNotice v={v} onRetry={reload} />
+      <GrnReplacementPanel v={v} onDecided={() => reload()} onReload={reload} className="mb-8" />
 
       <div className="mx-auto min-w-0 max-w-[1216px]">
         <div className="flex min-w-0 flex-col gap-11">
@@ -67,7 +69,7 @@ export function VisitDetailPage() {
               {[
                 { stage: 'QC', tag: <QcTag s={status} />, detail: submitted ? <>Latest submitted: revision <span className="font-mono">{submitted.revision}</span></> : readingDetail },
                 { stage: 'Exit', tag: <ExitTag s={v.exitStatus} />, detail: v.physicalExitAt ? <>Out at <span className="font-mono">{formatDateTime(v.physicalExitAt)}</span></> : 'Truck inside' },
-                { stage: 'GRN (DataMan)', tag: <GrnTag s={v.grnStatus} />, detail: v.officialGrnRef ? <>GRN No. <span className="font-mono text-ink">{v.officialGrnRef}</span>, entered by staff</> : v.handwrittenGrnRef ? `Official GRN pending · handwritten GRN ${v.handwrittenGrnRef} · ${v.handwrittenGrnDate}` : 'Not entered yet' },
+                { stage: 'GRN (DataMan)', tag: <GrnTag s={v.grnStatus} />, detail: v.officialGrnRef ? <>GRN No. <span className="font-mono text-ink">{v.officialGrnRef}</span>, entered by staff</> : v.handwrittenGrnRef ? `Official GRN ${v.pendingGrnReplacement ? `${v.pendingGrnReplacement.officialGrnRef} waiting for approval` : 'pending'} · handwritten GRN ${v.handwrittenGrnRef} · ${v.handwrittenGrnDate}` : 'Not entered yet' },
               ].map((r) => (
                 <li key={r.stage} className="grid grid-cols-[128px_minmax(0,1fr)] gap-x-4 gap-y-0.5 border-b border-rule py-2.5 sm:grid-cols-[160px_190px_minmax(0,1fr)]">
                   <span className="text-[15px] text-muted">{r.stage}</span>
