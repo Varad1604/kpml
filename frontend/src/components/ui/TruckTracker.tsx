@@ -1,3 +1,4 @@
+import { historyLabel, historyDetail } from '../../lib/historyLabels';
 import { useEffect, useState, type ReactNode } from 'react';
 import { Check } from 'lucide-react';
 import type { Tracker, TrackerStage } from '../../domain/journey';
@@ -24,7 +25,7 @@ function ReturnedTag({ stage, open, onToggle }: { stage: TrackerStage; open: boo
     </button>
   );
 }
-const returnLines = (stage: TrackerStage) => stage.returns.map((r) => [r.reason, r.by, r.at ? formatDateTime(r.at) : null].filter(Boolean).join(' — '));
+const returnLines = (stage: TrackerStage) => stage.returns.map((r) => [historyDetail(r.reason), r.by && historyLabel(r.by), r.at ? formatDateTime(r.at) : null].filter(Boolean).join(' — '));
 
 /** F-20 (v0.8.5): a clock that ticks every minute while it is needed, so "Running" stays current. */
 function useNow(active: boolean, everyMs = 60_000): number | null {
@@ -72,7 +73,7 @@ export function TruckTracker({ tracker, history, className }: { tracker: Tracker
               {s.hint && <span className="block text-[15px] text-muted">{s.hint.en}</span>}
             </span>
             <span className="col-start-2 font-mono text-[15px] text-muted @[640px]:col-start-auto">{s.done ? formatDateTime(s.at) : ''}</span>
-            <span className="col-start-2 min-w-0 truncate text-[15px] text-ink-soft @[640px]:col-start-auto" title={s.by ?? undefined}>{s.done ? s.by ?? '—' : ''}</span>
+            <span className="col-start-2 min-w-0 truncate text-[15px] text-ink-soft @[640px]:col-start-auto" title={s.by ? historyLabel(s.by) : undefined}>{s.done ? historyLabel(s.by ?? '—') : ''}</span>
             <span className="col-start-2 font-mono text-[15px] text-muted @[640px]:col-start-auto @[640px]:text-right">
               {s.done && s.sincePrevMs != null ? <><span className="sr-only">{L.took.en} </span>+{formatDuration(s.sincePrevMs)}</> : ''}
             </span>

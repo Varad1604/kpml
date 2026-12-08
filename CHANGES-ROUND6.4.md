@@ -671,3 +671,7 @@ The baseline migration approved every supplier. The additive supplier migration 
 | XL PAPER CORE LLP | 6 |
 
 G2 verification: Rust 51, Vitest 215, TypeScript clean. Files: supplier migration and role_routes_test.rs.
+
+## G3 · Visit journey actor labels
+
+TruckTracker rendered stored actor names directly. Journey rows, tooltips and return details now use the central history labels. Timeline.test.tsx renders VisitDetailPage and expands its history. It failed on erp_automation before the fix. Rust 51, Vitest 216, TypeScript clean.

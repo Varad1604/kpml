@@ -1,6 +1,11 @@
 /// <reference types="node" />
 // @vitest-environment jsdom
-import { expect, it } from 'vitest';
+import { MemoryRouter } from 'react-router-dom';
+import { fireEvent, within } from '@testing-library/react';
+import { VisitDetailPage } from '../../features/receiving/VisitDetailPage';
+import { api } from '../../api';
+import { visit } from '../../test/fixtures081';
+import { expect, it, vi } from 'vitest';
 import { render } from '@testing-library/react';
 import { readFileSync } from 'node:fs';
 import { Timeline } from './Timeline';
@@ -20,4 +25,23 @@ it('renders backend action and source codes without internal labels or identifie
   expect(visible).toContain('Not applicable approved');
   expect(visible).toContain('DataMan sync');
   expect(visible).not.toContain('hidden');
+});
+
+vi.mock('../../auth/AuthContext', () => ({ useAuth: () => ({ user: null }) }));
+
+it('renders mapped actors throughout the visit journey and expanded timeline history', async () => {
+  vi.spyOn(api, 'getVisit').mockResolvedValue(visit({ createdBy: 'erp_automation', officialGateEntryRef: 'QA-R64-journey' }));
+  vi.spyOn(api, 'getQcInspection').mockResolvedValue(null);
+  vi.spyOn(api, 'getTimeline').mockResolvedValue([{
+    id: 'QA-R64-event', at: '2026-12-07T00:00:00Z', action: 'gate_confirmed', actor: 'erp_automation',
+    detail: 'user_id=hidden', source: 'app',
+  }]);
+  try {
+    const view = render(<MemoryRouter><VisitDetailPage /></MemoryRouter>);
+    const page = within(view.container);
+    fireEvent.click(await page.findByRole('button', { name: /show full history/i }));
+    expect(page.getByText('Gate entry confirmed')).toBeTruthy();
+    expect(view.container.textContent).not.toMatch(/erp_automation|gate_confirmed|user_id=hidden/);
+    expect(page.getAllByText(/DataMan sync/).length).toBeGreaterThanOrEqual(3);
+  } finally { vi.restoreAllMocks(); }
 });
