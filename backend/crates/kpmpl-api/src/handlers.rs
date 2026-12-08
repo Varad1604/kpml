@@ -5027,7 +5027,9 @@ pub async fn file_content(
         Ok(u) => u,
         Err(r) => return r,
     };
-    if let Err(error) = authorize(&user, "docs.read") {
+    // S7-3: downloading a document file follows the rule for opening its
+    // package (docs.view). A role that gets 403 on the package gets 403 here.
+    if let Err(error) = authorize(&user, "docs.view") {
         return err(error);
     }
     let file_id_uuid = match Uuid::parse_str(&file_id) {

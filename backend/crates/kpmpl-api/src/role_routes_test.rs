@@ -463,7 +463,8 @@ async fn audited_write_role_matrix(pool: PgPool) -> Result<(), Box<dyn std::erro
             .get(&format!("/api/v1/document-files/{file_id}/content"))
             .add_header("cookie", &cookie)
             .await;
-        let bill_status = if ["qc", "qc_reviewer"].contains(role) {
+        // S7-3: same rule as opening the package (gate gets 403 on both).
+        let bill_status = if ["gate", "qc", "qc_reviewer"].contains(role) {
             StatusCode::FORBIDDEN
         } else {
             StatusCode::OK

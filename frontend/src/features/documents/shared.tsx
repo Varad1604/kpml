@@ -66,7 +66,7 @@ function FileLink({ f }: { f: DocumentItem['files'][number] }) {
   // http: GET /document-files/{id}/content (server authorises). mock: in-tab blob URL, if still held.
   // B-17 (v0.8.4): an unscanned file is listed with a note and never opened.
   const unscanned = f.scanStatus === 'unscanned';
-  const url = can(user, 'docs.read') && !f.synthetic && !unscanned ? api.fileContentUrl(f.id) : null;
+  const url = can(user, 'docs.view') && !f.synthetic && !unscanned ? api.fileContentUrl(f.id) : null;
   const [view, setView] = useState(false);
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => { const d = ref.current; if (!d) return; if (view && !d.open) d.showModal(); if (!view && d.open) d.close(); }, [view]);

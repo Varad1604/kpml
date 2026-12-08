@@ -171,3 +171,25 @@ async fn r9_1_upload_limit_is_10_mb(pool: PgPool) -> Result<(), Box<dyn std::err
     let _ = tokio::fs::remove_dir_all(root).await;
     Ok(())
 }
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore = "requires disposable PostgreSQL"]
+async fn s7_3_file_download_follows_package_rule(pool: PgPool) -> Result<(), Box<dyn std::error::Error>> {
+    let root = std::env::temp_dir().join(format!("kpmpl-s7-3-{}", Uuid::now_v7()));
+    let server = server_for(&pool, &root).await?;
+    let authority = login_as(&server, &pool, "qa-s7-3-docs", "gate_doc_authority").await?;
+    let package = seed_package(&pool).await?;
+    upload(&server, &authority, package, &pdf_of_size(4096)).await.assert_status_ok();
+    let file_id: Uuid = sqlx::query_scalar("SELECT id FROM document_files WHERE package_id=$1").bind(package).fetch_one(&pool).await?;
+    for (role, allowed) in [("gate", false), ("qc", false), ("qc_reviewer", false), ("plant_head", false),
+        ("gate_doc", true), ("gate_doc_authority", true), ("ho", true), ("accountant", true), ("head_accountant", true), ("admin", true)] {
+        let cookie = login_as(&server, &pool, &format!("qa-s7-3-{role}"), role).await?;
+        let pkg = server.get(&format!("/api/v1/document-packages/{package}")).add_header("cookie", &cookie).await;
+        let file = server.get(&format!("/api/v1/document-files/{file_id}/content")).add_header("cookie", &cookie).await;
+        assert_eq!(pkg.status_code(), file.status_code(), "{role}: package and file must share one rule");
+        let expected = if allowed { StatusCode::OK } else { StatusCode::FORBIDDEN };
+        assert_eq!(file.status_code(), expected, "{role} file");
+    }
+    let _ = tokio::fs::remove_dir_all(root).await;
+    Ok(())
+}
