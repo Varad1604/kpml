@@ -1,0 +1,56 @@
+-- Reviewed DataMan descriptions from the 180-day Round 6.4 inventory.
+INSERT INTO master_items (kind,value,item_group,approved,source,approved_by)
+SELECT 'material', grade, 'raw material', true, 'dataman', 'round-6.4 seed'
+FROM (VALUES
+    ('WASTE PAPER (M) - POST CONSUMER'),
+    ('SUPER KRAFT -POST CONSUMER'),
+    ('WASTE CORE PIPE (M) - POST CONSUMER'),
+    ('HARD MIX WASTE PAPER'),
+    ('EUROPEAN OCC 80/20 (POST CONSUMER)'),
+    ('WASTE PAPER (M) - PRE-CONSUMER'),
+    ('ITALY OCC 95/5 - POST CONSUMER'),
+    ('DS OCC - POST CONSUMER'),
+    ('LIBYA WASTE PAPER OCC'),
+    ('WASTE PAPER'),
+    ('HOLLAND OCC 80/20 -POST CONSUMER'),
+    ('NETHERLANDS OCC 95/5 -POST CONSUMER'),
+    ('OCC 98/2 - POST CONSUMER'),
+    ('SPAIN OCC 95/5'),
+    ('UK OCC- 80/20'),
+    ('PORTUGAL OCC -98/2'),
+    ('UK OCC 98/2 - POST CONSUMER'),
+    ('Belgium OCC 95/5'),
+    ('DUBAI OCC - POST CONSUMER'),
+    ('EUROPEAN 95/5 OCC - POST CONSUMER'),
+    ('ITALY OCC-90/10'),
+    ('OCC No. 11 - POST CONSUMER'),
+    ('SOUTH AFRICA OCC - POST CONSUMER'),
+    ('WALLMART DS OCC - POST CONSUMER'),
+    ('OCC 80/20 - POST CONSUMR'),
+    ('SELECT OCC'),
+    ('SHOPRITE OCC-2  POST CONSUMER'),
+    ('COLOR RECORD - POST CONSUMER'),
+    ('DUPLEX -POST CONSUMER'),
+    ('MAIZE STARCH'),
+    ('MAIZE STARCH POWDER'),
+    ('WASTE CORE PIPE'),
+    ('DSOCC PREMIUM - POST CONSUMER'),
+    ('MAIZE (CORN) STARCH'),
+    ('MAIZE (CORN) STARCH (50 KG)'),
+    ('MAIZE (CORN)STARCH -50 KG--(500 Bag)'),
+    ('MAIZE STARCH & STARCH POWER'),
+    ('MAIZE STARCH POWDAR'),
+    ('MAIZE STARCH POWDES'),
+    ('MAIZE STARCH POWDWR'),
+    ('MAIZE STRACH'),
+    ('MAIZE STRACH POWDER'),
+    ('MIZE STARCH POWDER'),
+    ('WASTE KRAFT'),
+    ('WASTE KRAFT PAPER'),
+    ('WASTE PAPER CORE PIPE'),
+    ('WASTE PAPER`')
+) AS grades(grade)
+ON CONFLICT (kind,normalized_value) DO UPDATE
+SET approved=true, item_group='raw material', approved_by=excluded.approved_by
+WHERE master_items.source='dataman' AND master_items.active
+  AND (master_items.approved_by IS NULL OR master_items.approved_by='baseline');

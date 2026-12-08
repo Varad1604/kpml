@@ -1339,6 +1339,14 @@ pub async fn create_visit(
         Err(_) => return err(accounting_database_error()),
     }
 
+    if from_dataman {
+        let discovery = sqlx::query("INSERT INTO master_items(kind,value,source)
+            VALUES ('supplier',$1,'dataman'),('material',$2,'dataman') ON CONFLICT DO NOTHING")
+            .bind(input.supplier_display_name.trim()).bind(input.material_display_name.trim())
+            .execute(&mut *tx).await;
+        if discovery.is_err() { return err(accounting_database_error()); }
+    }
+
     // Insert first so a concurrent sync or gate confirmation cannot create a second visit.
     let new_id = Uuid::now_v7();
     let result = sqlx::query(
@@ -1426,7 +1434,7 @@ fn valid_gate_text(value: &str, max: usize) -> bool {
         && !value.chars().any(|ch| ch.is_control() || is_unsafe_char(ch) || matches!(ch, '<' | '>'))
 }
 
-async fn approved_master_values(pool: &PgPool, kind: &str) -> Result<Vec<String>, ApiError> {
+pub(crate) async fn approved_master_values(pool: &PgPool, kind: &str) -> Result<Vec<String>, ApiError> {
     let groups: Vec<String> = std::env::var("RAW_MATERIAL_GROUPS").unwrap_or_else(|_| "raw material".into())
         .split(',').map(|group| group.trim().to_lowercase()).filter(|group| !group.is_empty()).collect();
     let names = sqlx::query_scalar("SELECT value FROM master_items WHERE kind=$1 AND approved AND active

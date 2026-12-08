@@ -158,6 +158,12 @@ export function NewReceivingPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [picked, waitingFor.length, values.officialGateEntryRef, saved]);
 
+  const unapproved = picked && ref.state.status === 'success'
+    ? ([['Supplier', values.supplierDisplayName, ref.state.data.suppliers],
+        ['Material', values.materialDisplayName, ref.state.data.materials]] as const)
+      .filter(([, value, names]) => value && !names.some(name => normalizeMaster(name) === normalizeMaster(value)))
+    : [];
+
   const dirty = useMemo(() => !saved && JSON.stringify(values) !== JSON.stringify(empty), [values, saved]);
   useEffect(() => {
     const h = (e: BeforeUnloadEvent) => { if (dirty) e.preventDefault(); };
@@ -293,6 +299,7 @@ export function NewReceivingPage() {
         )}
         {step === 1 && (
           <StepPanel title="What is it carrying?" hint={locked.supplierDisplayName ? 'Read from DataMan.' : 'Start typing to pick from the list.'}>
+            {unapproved.map(([label, value]) => <Note key={label}>{label} · {value} · Not on the approved list yet; saved from DataMan</Note>)}
             {!picked && ref.state.status === 'error' && <Alert tone="danger">Could not load the approved master. <button type="button" onClick={ref.reload}>Retry</button></Alert>}
             {picked && <DataManWait missing={waitingFor.filter((k) => k !== 'gross').length > 0 || supplierIsCode} onCheck={() => pick({ docId: values.officialGateEntryRef } as DataManGateEntry)} busy={!!picking}
               onOverride={() => overrideKeys([...(supplierIsCode ? ['supplierDisplayName' as const] : []), ...(['materialDisplayName', 'challanRef', 'poRef'] as const).filter((k) => !values[k])])} />}

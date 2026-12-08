@@ -45,3 +45,27 @@ it('selects from a large approved master and completes every wizard step', async
   fireEvent.click(screen.getByText('Save and send to QC'));
   expect(await screen.findByText('Saved and sent to QC')).toBeTruthy();
 });
+
+it('informs the gate and still saves a confirmed DataMan truck with an unapproved load', async () => {
+  const { api } = await import('../../api');
+  const entry = { docId: 'QA-R64-confirmed', vehicle: 'QA-R64-TRUCK', supplier: suppliers[0], gateConfirmed: false };
+  Object.assign(api, {
+    listDataManGateEntries: async () => [entry],
+    getGatePrefill: async () => ({ entry, material: 'QA-R64-unreviewed', weighment: { gross: '12000' } }),
+  });
+  try {
+    window.scrollTo = vi.fn();
+    render(<RouterProvider router={createMemoryRouter([{ path: '/', element: <NewReceivingPage /> }])} />);
+    fireEvent.click(await screen.findByRole('button', { name: /QA-R64-confirmed/ }));
+    await screen.findByDisplayValue(entry.vehicle);
+    fireEvent.click(screen.getByText('Next'));
+    expect(await screen.findByText(/Not on the approved list yet; saved from DataMan/)).toBeTruthy();
+    fireEvent.click(screen.getByText('Next'));
+    fireEvent.click(screen.getByText('Next'));
+    fireEvent.click(screen.getByText('Save and send to QC'));
+    expect(await screen.findByText('Saved and sent to QC')).toBeTruthy();
+  } finally {
+    delete api.listDataManGateEntries;
+    delete api.getGatePrefill;
+  }
+});

@@ -20,7 +20,10 @@ export type VersionedWrite = WriteOptions & { expectedVersion: number };
 export interface WorkQuery { page: number; sort: string; status: string; search?: string }
 export type WorkPage<T> = Page<T> & { counts: Record<string, number> };
 
+export interface MasterItem { id: string; kind: 'supplier' | 'material'; value: string; approved: boolean; active: boolean }
 export interface ReceivingApi {
+  listMasterItems?(): Promise<MasterItem[]>;
+  approveMasterItem?(item: MasterItem): Promise<unknown>;
   qcPage(q: WorkQuery): Promise<WorkPage<QcQueueItem>>;
   packagePage(q: WorkQuery): Promise<WorkPage<DocumentPackageView>>;
   // auth

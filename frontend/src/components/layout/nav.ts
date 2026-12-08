@@ -20,5 +20,6 @@ export const navItems: NavItem[] = [
   { to: '/erp-milestones', label: 'ERP milestones', caps: ['ho.inbox'] },
   { to: '/accounting', label: 'Accounting', caps: ['accounting.inbox'] },
   { to: '/overview', label: 'Overview', caps: ['overview.view'] },
+  { to: '/admin/master', label: 'Master review', caps: ['admin.users'] },
   { to: '/admin/users', label: 'Users', caps: ['admin.users'] },
 ];

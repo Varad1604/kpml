@@ -13,6 +13,7 @@ import { QcInspectionPage } from './features/qc/QcInspectionPage';
 import { FollowUpListPage } from './features/followup/FollowUpListPage';
 import { FollowUpPage } from './features/followup/FollowUpPage';
 import { OverviewPage } from './features/overview/OverviewPage';
+import { MasterPage } from './features/admin/MasterPage';
 import { UsersPage } from './features/admin/UsersPage';
 import { ChangePasswordPage } from './features/account/ChangePasswordPage';
 import { NewPackagePage, PackagePage, PackagesPage } from './features/documents/DocumentPages';
@@ -46,6 +47,7 @@ export const routes = [
         { path: 'overview', element: <RequireCap cap="overview.view"><OverviewPage /></RequireCap> },
         { path: 'reports/overview', element: <RequireCap cap="overview.view"><OverviewPage /></RequireCap> },
         { path: 'account/password', element: <ChangePasswordPage /> },
+        { path: 'admin/master', element: <RequireCap cap="admin.users"><MasterPage /></RequireCap> },
         { path: 'admin/users', element: <RequireCap cap="admin.users"><UsersPage /></RequireCap> },
         { path: 'documents', element: <RequireCap cap="docs.prepare"><PackagesPage /></RequireCap> },
         { path: 'documents/new', element: <RequireCap cap="docs.prepare"><NewPackagePage /></RequireCap> },

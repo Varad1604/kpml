@@ -17,7 +17,7 @@
  *    writes are never retried automatically (the user retries with the same key).
  *  - JSON is passed through untouched: decimals stay strings ("15000.000"), refs stay strings.
  */
-import type { ReceivingApi, WorkPage } from '../ReceivingApi';
+import type { ReceivingApi, WorkPage, MasterItem } from '../ReceivingApi';
 import { ApiError, type ApiErrorCode } from '../errors';
 import { config } from '../../config';
 import { emitSessionExpired } from '../../auth/sessionEvents';
@@ -327,6 +327,11 @@ export function createHttpAdapter(deps: HttpAdapterDeps): ReceivingApi {
     },
 
     /* ---- 5.6 administration ---- */
+    listMasterItems: () => call<MasterItem[]>('GET', '/admin/master-items'),
+    approveMasterItem: item => call('PATCH', `/admin/master-items/${enc(item.id)}`, {
+      json: { approved: true, active: true, itemGroup: item.kind === 'material' ? 'raw material' : null },
+      idempotencyKey: uuidV4(),
+    }),
     listUsers: () => call<User[]>('GET', '/admin/users'),
     createUser: (input, o) => call<CreatedUser>('POST', '/admin/users', { json: input, idempotencyKey: o.idempotencyKey }),
     updateUser: (id, input, o) => call<User>('PATCH', `/admin/users/${enc(id)}`, { json: input, idempotencyKey: o.idempotencyKey }),

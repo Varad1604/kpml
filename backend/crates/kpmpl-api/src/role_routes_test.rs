@@ -788,6 +788,19 @@ async fn audited_write_role_matrix(pool: PgPool) -> Result<(), Box<dyn std::erro
         }
 
         if *role == "gate" {
+            let approved = super::handlers::approved_master_values(&pool, "material").await.unwrap();
+            for grade in ["WASTE KRAFT", "WASTE PAPER (M) - POST CONSUMER", "MAIZE STARCH"] {
+                assert!(approved.iter().any(|name| name == grade), "{grade}");
+            }
+            let unknown = server.post("/api/v1/receiving-visits")
+                .add_header("cookie", &cookie)
+                .add_header("x-requested-with", "kpmpl-web")
+                .add_header("idempotency-key", Uuid::now_v7().to_string())
+                .json(&json!({"officialGateEntryRef":"QA-R64-unknown","vehicleNumber":"QA-R64",
+                    "supplierDisplayName":"Supplier","materialDisplayName":"QA-R64-unapproved",
+                    "grossWeight":{"value":"12000","unit":"kg"},"notes":"QA-R64 manual entry"})).await;
+            unknown.assert_status(StatusCode::UNPROCESSABLE_ENTITY);
+            assert_eq!(unknown.json::<Value>()["error"]["code"], "UNKNOWN_MASTER");
             let id = visit_id.expect("Gate created the fixture visit");
             let before = snapshot(&pool, id, false).await?;
             for (action, status, body) in [
