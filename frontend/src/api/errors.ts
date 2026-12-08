@@ -5,6 +5,8 @@ export type ApiErrorCode =
   | 'NOT_FOUND'
   | 'VALIDATION_FAILED'
   | 'DUPLICATE_CANDIDATE'
+  | 'VEHICLE_ALREADY_INSIDE'
+  | 'GRN_ALREADY_USED'
   | 'VERSION_CONFLICT'
   | 'DOMAIN_RULE'
   | 'NETWORK_UNAVAILABLE'
@@ -54,6 +56,10 @@ export function describeError(e: ApiError): { title: string; body: string } {
       return { title: 'Please check the highlighted fields', body: e.message };
     case 'DUPLICATE_CANDIDATE':
       return { title: 'Possible duplicate', body: e.message };
+    case 'VEHICLE_ALREADY_INSIDE':
+      return { title: 'Vehicle already inside', body: e.message };
+    case 'GRN_ALREADY_USED':
+      return { title: 'GRN already used', body: e.message };
     case 'VERSION_CONFLICT':
       return { title: 'Updated by someone else', body: 'This record changed since you opened it. Reload to see the latest version before saving.' };
     default:

@@ -470,3 +470,6 @@ pub(crate) fn api_routes() -> Router<Arc<AppState>> {
 #[cfg(test)]
 #[path = "role_routes_test.rs"]
 mod role_routes_test;
+#[cfg(test)]
+#[path = "r9_batch1_test.rs"]
+mod r9_batch1_test;

@@ -2,6 +2,8 @@ import { historyLabel } from '../../lib/historyLabels';
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
 import { SafeForm } from '../../components/ui/SafeForm';
 import { Link } from 'react-router-dom';
+import { useAuth } from '../../auth/AuthContext';
+import { canOverrideOpenPlate } from '../../auth/permissions';
 import { UnsavedChangesGuard } from '../../components/ui/UnsavedChangesGuard';
 import { api, describeError, toApiError, type ApiError } from '../../api';
 import { useAsync } from '../../hooks/useAsync';
@@ -100,6 +102,9 @@ export function NewReceivingPage() {
   const [manual, setManual] = useState<Set<keyof FormValues>>(new Set());
   const manualRef = useRef(manual); manualRef.current = manual;
   const [manualReason, setManualReason] = useState('');
+  // S7-1: a supervisor may allow a second open visit for the same plate, with a reason.
+  const { user } = useAuth();
+  const [plateOverride, setPlateOverride] = useState('');
   const [supplierIsCode, setSupplierIsCode] = useState(false);
   const overrideKeys = (keys: (keyof FormValues)[]) => { setManual((m) => new Set([...m, ...keys])); setPickError(null); };
   // Optional values never wait: DataMan may never hold them (a challan arrives with the GRN,
@@ -218,7 +223,11 @@ export function NewReceivingPage() {
       ? { ...values, notes: `${values.notes ? `${values.notes}\n` : ''}[Manual override: ${[...manual].map((k) => fieldName[k] ?? k).join(', ')} — ${manualReason.trim()}]`.slice(0, 500) }
       : values;
     const { errors: e, payload: basePayload } = validate(withNote);
-    const payload = basePayload && manual.has('vehicleNumber') ? { ...basePayload, vehicleOverrideReason: manualReason.trim() } : basePayload;
+    let payload = basePayload && manual.has('vehicleNumber') ? { ...basePayload, vehicleOverrideReason: manualReason.trim() } : basePayload;
+    if (payload && serverError?.code === 'VEHICLE_ALREADY_INSIDE' && plateOverride.trim()) {
+      if (plateOverride.trim().length < 10) { setServerError(serverError); setErrors({ vehicleNumber: 'Give the reason for a second entry (at least 10 characters).' }); return; }
+      payload = { ...payload, duplicateOverrideReason: plateOverride.trim() };
+    }
     setErrors(e);
     if (!payload) { const first = fieldOrder.find((k) => e[k]); if (first) setStep(stepOf(first)); return; }
     setSubmitting(true);
@@ -265,6 +274,16 @@ export function NewReceivingPage() {
             <p>{describe.body}</p>
             {serverError.code === 'DUPLICATE_CANDIDATE' && typeof serverError.meta.existingId === 'string' && (
               <p className="mt-1"><Link to={`/receiving/${serverError.meta.existingId}`} className="underline">Open the existing entry</Link>{' '}to check it. If this is a new truck, check the Gate Entry No. in DataMan.</p>
+            )}
+            {serverError.code === 'VEHICLE_ALREADY_INSIDE' && typeof serverError.meta.existingId === 'string' && (
+              <p className="mt-1"><Link to={`/receiving/${serverError.meta.existingId}`} className="underline">Open the entry already inside</Link>{' '}to record its exit.</p>
+            )}
+            {serverError.code === 'VEHICLE_ALREADY_INSIDE' && serverError.meta.canOverride === true && canOverrideOpenPlate(user) && (
+              <div className="mt-3">
+                <TextAreaField label="Reason to allow a second entry (supervisor)" required value={plateOverride}
+                  onChange={(e) => setPlateOverride(e.target.value)} error={errors.vehicleNumber} maxLength={300}
+                  hint="At least 10 characters. Saved in the audit log. Then press Save and send to QC again." />
+              </div>
             )}
             {serverError.code === 'NETWORK_UNAVAILABLE' && <p className="mt-1">Nothing was saved. Press Save and send to QC again to retry.</p>}
             {serverError.requestId && <p className="mt-1 text-[13px] opacity-80">Reference: {serverError.requestId}</p>}

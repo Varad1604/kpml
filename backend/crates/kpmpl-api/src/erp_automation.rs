@@ -343,8 +343,9 @@ impl ErpAutomation {
                 doc_id text, party_code text, supplier text, material text, remark text, gross text, tare text,
                 po_ref text, challan_ref text, grn_ref text, exited_at timestamptz
             )
-        ), calc AS (
-            SELECT visit.id,
+        ), calc0 AS (
+            SELECT visit.id, visit.grn_fy, visit.created_at AS visit_created_at,
+                visit.official_grn_ref AS app_grn_ref, visit.grn_status AS app_grn_status,
                 COALESCE(NULLIF(BTRIM(source.supplier), ''), visit.supplier_display_name) AS supplier,
                 COALESCE(NULLIF(BTRIM(source.material), ''), visit.material_display_name) AS material,
                 COALESCE(NULLIF(BTRIM(source.gross), ''), visit.gross_weight_value) AS gross,
@@ -362,6 +363,29 @@ impl ErpAutomation {
                 CASE WHEN source.exited_at IS NOT NULL THEN 'exited' ELSE visit.exit_status END AS exit_status
             FROM receiving_visits AS visit
             JOIN source ON visit.official_gate_entry_ref = source.doc_id
+        ), ranked AS (
+            SELECT calc0.*, kpmpl_grn_key(calc0.grn_ref) AS grn_key,
+                row_number() OVER (PARTITION BY kpmpl_grn_key(calc0.grn_ref), calc0.grn_fy
+                                   ORDER BY calc0.visit_created_at, calc0.id) AS grn_rank
+            FROM calc0
+        ), calc AS (
+            -- R8-1: a DataMan GRN already used on another truck in the same financial year (or
+            -- given to two trucks in this batch) is not linked; the app value stays and the
+            -- clash is queued for reconciliation below. This keeps the unique index from
+            -- failing the whole sync.
+            SELECT checked.id, checked.supplier, checked.material, checked.gross, checked.tare,
+                checked.po_ref, checked.challan_ref, checked.notes, checked.exited_at, checked.exit_status,
+                CASE WHEN checked.ok THEN checked.grn_ref ELSE checked.app_grn_ref END AS grn_ref,
+                CASE WHEN checked.ok THEN checked.grn_status ELSE checked.app_grn_status END AS grn_status
+            FROM (
+                SELECT ranked.*,
+                    (ranked.grn_key IS NULL OR ranked.grn_key IS NOT DISTINCT FROM kpmpl_grn_key(ranked.app_grn_ref)
+                     OR (ranked.grn_rank = 1 AND NOT EXISTS (
+                        SELECT 1 FROM receiving_visits other
+                        WHERE other.official_grn_key = ranked.grn_key AND other.grn_fy = ranked.grn_fy
+                          AND other.id <> ranked.id AND other.grn_duplicate_of IS NULL))) AS ok
+                FROM ranked
+            ) AS checked
         )
         UPDATE receiving_visits AS visit
         SET supplier_display_name = calc.supplier,
@@ -396,10 +420,36 @@ impl ErpAutomation {
           )
         "#,
     )
-    .bind(sqlx::types::Json(rows))
+    .bind(sqlx::types::Json(&rows))
     .execute(&self.pool)
     .await
     .map_err(|error| error.to_string())?;
+        // R8-1: queue every DataMan GRN the update above did not link because another truck
+        // already holds it in the same financial year (flag only; nothing is deleted).
+        let _ = sqlx::query(
+            r#"
+            INSERT INTO erp_reconciliation_queue (id, table_name, erp_ref, local_ref, discrepancy_type, discrepancy_detail, status, created_at, updated_at)
+            SELECT gen_random_uuid(), 'GateInOut', v.official_gate_entry_ref, v.id::text, 'grn_duplicate',
+                   'DataMan GRN ' || BTRIM(s.grn_ref) || ' for ' || v.vehicle_number || ' is already linked to '
+                   || other.vehicle_number || ' (Gate Entry No. ' || other.official_gate_entry_ref || ') in the same financial year',
+                   'open', now(), now()
+            FROM jsonb_to_recordset($1) AS s(doc_id text, grn_ref text)
+            JOIN receiving_visits v ON v.official_gate_entry_ref = s.doc_id
+            JOIN LATERAL (
+                SELECT o.vehicle_number, o.official_gate_entry_ref FROM receiving_visits o
+                WHERE o.official_grn_key = kpmpl_grn_key(s.grn_ref) AND o.grn_fy = v.grn_fy AND o.id <> v.id
+                ORDER BY o.created_at, o.id LIMIT 1
+            ) other ON TRUE
+            WHERE kpmpl_grn_key(s.grn_ref) IS NOT NULL
+              AND v.official_grn_key IS DISTINCT FROM kpmpl_grn_key(s.grn_ref)
+              AND v.handwritten_grn_ref IS NULL
+              AND NOT EXISTS (SELECT 1 FROM erp_reconciliation_queue q
+                              WHERE q.local_ref = v.id::text AND q.discrepancy_type = 'grn_duplicate' AND q.status = 'open')
+            "#,
+        )
+        .bind(sqlx::types::Json(&rows))
+        .execute(&self.pool)
+        .await;
         // V-7: KPMPL's flow is Gate -> QC -> GRN, and the truck leaves only after the
         // GRN (questionnaire A11, amendment 5). A DataMan GRN on a truck whose QC is
         // not decided is flagged for reconciliation (flag only, nothing is blocked).

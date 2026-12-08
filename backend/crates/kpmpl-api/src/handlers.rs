@@ -893,9 +893,13 @@ pub async fn list_visits(
 
     if let Some(search) = &q.search {
         let fields = ["official_gate_entry_ref", "vehicle_number", "supplier_display_name"];
-        let matches: Vec<_> = fields.iter().map(|field| format!(
+        let mut matches: Vec<_> = fields.iter().map(|field| format!(
             "strpos(lower(regexp_replace({field}, '[[:space:]]+', ' ', 'g')), lower(${param_idx})) > 0"
         )).collect();
+        // S7-1: plates also match on the normalised key (MH2O QA-9101 finds MH20QA9101).
+        matches.push(format!(
+            "(kpmpl_plate_key(${param_idx}) <> '' AND strpos(vehicle_number_key, kpmpl_plate_key(${param_idx})) > 0)"
+        ));
         conditions.push(format!("({})", matches.join(" OR ")));
         params.push(search.split_whitespace().collect::<Vec<_>>().join(" "));
         param_idx += 1;
@@ -1358,6 +1362,14 @@ pub async fn create_visit(
         Err(_) => return err(accounting_database_error()),
     }
 
+    // S7-1: one open visit per normalised plate unless a supervisor overrides with a reason.
+    let plate_override = match check_open_plate(
+        &mut tx, &user, vehicle, None, &input.official_gate_entry_ref, input.duplicate_override_reason.as_deref(),
+    ).await {
+        Ok(used) => used,
+        Err(error) => return err(error),
+    };
+
     if from_dataman {
         let discovery = sqlx::query("INSERT INTO master_items(kind,value,source)
             VALUES ('supplier',$1,'dataman'),('material',$2,'dataman') ON CONFLICT DO NOTHING")
@@ -1434,6 +1446,11 @@ pub async fn create_visit(
         tracing::error!(%error, "Gate entry timeline could not be recorded");
         return err(accounting_database_error());
     }
+    if let Some(used) = &plate_override {
+        if let Err(error) = record_open_plate_override(&mut tx, &user, &headers, id, vehicle, used).await {
+            return err(error);
+        }
+    }
     let Some(visit) = row_to_visit(&row) else { return err(accounting_database_error()) };
     let Ok(body) = serde_json::to_string(&DataEnvelope { data: visit }) else { return err(accounting_database_error()) };
     if sqlx::query(
@@ -1451,6 +1468,158 @@ fn valid_gate_text(value: &str, max: usize) -> bool {
     // V-4: bidi overrides (RTL tricks) are refused along with control characters.
     !value.trim().is_empty() && value.chars().count() <= max
         && !value.chars().any(|ch| ch.is_control() || is_unsafe_char(ch) || matches!(ch, '<' | '>'))
+}
+
+/// S7-1: roles that may record a second open visit for the same vehicle, with a reason. Only
+/// `gate_doc_authority` can create visits and `admin` can correct them, so the role matrix is
+/// unchanged: this narrows who may override, it grants nothing new.
+pub(crate) const PLATE_OVERRIDE_ROLES: [&str; 2] = ["gate_doc_authority", "admin"];
+
+fn can_override_open_plate(user: &User) -> bool {
+    user.roles().iter().any(|role| PLATE_OVERRIDE_ROLES.contains(&role.as_str()))
+}
+
+/// S7-1: an open visit is one still on the premises. Historic DataMan imports the QC queue
+/// already leaves out (over 7 days old, never touched by QC) do not count.
+const OPEN_PLATE_SQL: &str = "SELECT id, official_gate_entry_ref, vehicle_number FROM receiving_visits
+    WHERE vehicle_number_key = $1 AND exit_status = 'on_premises'
+      AND ($2::uuid IS NULL OR id <> $2) AND official_gate_entry_ref <> $3
+      AND NOT (created_by = 'erp_automation' AND qc_status = 'pending'
+               AND COALESCE(arrived_at, created_at) < NOW() - INTERVAL '7 days')
+    ORDER BY COALESCE(arrived_at, created_at), id LIMIT 1";
+
+/// A supervisor override of the one-open-visit-per-plate rule, to be audit-logged.
+pub(crate) struct OpenPlateOverride {
+    reason: String,
+    other_id: Uuid,
+    other_gate_ref: String,
+}
+
+/// S7-1: refuse a second open visit for the same normalised plate (409) unless a supervisor
+/// role gives a reason of 10-300 characters. Serialised per plate with an advisory lock.
+/// `exclude_id` is the visit being corrected; `exclude_gate_ref` the DataMan visit being confirmed.
+async fn check_open_plate(
+    tx: &mut sqlx::PgConnection,
+    user: &User,
+    vehicle: &str,
+    exclude_id: Option<Uuid>,
+    exclude_gate_ref: &str,
+    override_reason: Option<&str>,
+) -> Result<Option<OpenPlateOverride>, ApiError> {
+    let key = kpmpl_domain::plate_key(vehicle);
+    if key.is_empty() {
+        return Ok(None);
+    }
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(format!("open-plate:{key}")).execute(&mut *tx).await
+        .map_err(|_| accounting_database_error())?;
+    let other = sqlx::query_as::<_, (Uuid, String, String)>(OPEN_PLATE_SQL)
+        .bind(&key).bind(exclude_id).bind(exclude_gate_ref)
+        .fetch_optional(&mut *tx).await
+        .map_err(|_| accounting_database_error())?;
+    let Some((other_id, other_gate_ref, other_vehicle)) = other else { return Ok(None) };
+    let can_override = can_override_open_plate(user);
+    match override_reason.map(str::trim).filter(|reason| !reason.is_empty()) {
+        Some(reason) if can_override => match clean_text(reason, 10, 300, false) {
+            Ok(reason) => Ok(Some(OpenPlateOverride { reason, other_id, other_gate_ref })),
+            Err(message) => Err(accounting_field_error("duplicateOverrideReason", &message)),
+        },
+        _ => {
+            let next = if can_override {
+                "Record its exit first, or enter a reason (at least 10 characters) to allow a second entry."
+            } else {
+                "Record its exit first, or ask the Gate Operator + Document Authority to allow a second entry with a reason."
+            };
+            Err(ApiError::new(
+                "VEHICLE_ALREADY_INSIDE",
+                &format!("Vehicle {other_vehicle} is already inside the plant (Gate Entry No. {other_gate_ref}). {next}"),
+                409,
+            ).with_meta(json!({
+                "existingId": other_id,
+                "existingGateEntryRef": other_gate_ref,
+                "existingVehicleNumber": other_vehicle,
+                "vehicleKey": key,
+                "canOverride": can_override,
+            })))
+        }
+    }
+}
+
+/// S7-1: write the supervisor override to the visit timeline and the audit log.
+async fn record_open_plate_override(
+    tx: &mut sqlx::PgConnection,
+    user: &User,
+    headers: &HeaderMap,
+    visit_id: Uuid,
+    vehicle: &str,
+    used: &OpenPlateOverride,
+) -> Result<(), ApiError> {
+    let detail = format!(
+        "Second open visit for {vehicle} allowed (already inside: Gate Entry No. {}). Reason: {}",
+        used.other_gate_ref, used.reason
+    );
+    add_timeline_event_tx(&mut *tx, Some(&visit_id), None, &user.display_name, "open_plate_override", Some(&detail), "app")
+        .await.map_err(|_| accounting_database_error())?;
+    let new_state = json!({
+        "vehicleNumber": vehicle,
+        "vehicleKey": kpmpl_domain::plate_key(vehicle),
+        "otherVisitId": used.other_id,
+        "otherGateEntryRef": used.other_gate_ref,
+        "reason": used.reason,
+    }).to_string();
+    sqlx::query(
+        "INSERT INTO audit_events (event_type, user_id, resource_type, resource_id, action, new_state, ip_address, user_agent)
+         VALUES ('receiving', $1, 'receiving_visit', $2, 'receiving.open_plate_override', $3, $4, $5)",
+    )
+    .bind(Uuid::parse_str(&user.id).ok())
+    .bind(visit_id.to_string())
+    .bind(new_state)
+    .bind(client_ip(headers))
+    .bind(headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok()).map(|v| v.chars().take(200).collect::<String>()))
+    .execute(&mut *tx).await
+    .map_err(|_| accounting_database_error())?;
+    Ok(())
+}
+
+/// R8-1: the official GRN is unique per financial year. Returns the 409 naming the other truck.
+async fn check_grn_unique(
+    tx: &mut sqlx::PgConnection,
+    visit_id: Uuid,
+    fy: i32,
+    reference: &str,
+) -> Result<(), ApiError> {
+    let Some(key) = kpmpl_domain::grn_key(reference) else { return Ok(()) };
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(format!("grn:{fy}:{key}")).execute(&mut *tx).await
+        .map_err(|_| accounting_database_error())?;
+    let other = sqlx::query_as::<_, (Uuid, String, String, Option<String>)>(
+        "SELECT id, vehicle_number, official_gate_entry_ref, official_grn_ref FROM receiving_visits
+         WHERE official_grn_key = $1 AND grn_fy = $2 AND id <> $3 ORDER BY created_at, id LIMIT 1",
+    )
+    .bind(&key).bind(fy).bind(visit_id)
+    .fetch_optional(&mut *tx).await
+    .map_err(|_| accounting_database_error())?;
+    match other {
+        None => Ok(()),
+        Some((other_id, vehicle, gate_ref, other_ref)) => Err(grn_in_use(reference, fy, other_id, &vehicle, &gate_ref, other_ref.as_deref())),
+    }
+}
+
+fn grn_in_use(reference: &str, fy: i32, other_id: Uuid, vehicle: &str, gate_ref: &str, other_ref: Option<&str>) -> ApiError {
+    let label = kpmpl_domain::financial_year_label(fy);
+    ApiError::new(
+        "GRN_ALREADY_USED",
+        &format!("GRN {reference} is already linked to truck {vehicle} (Gate Entry No. {gate_ref}) in FY {label}. Check the GRN No. in DataMan."),
+        409,
+    )
+    .with_fields(HashMap::from([("officialGrnRef".to_string(), format!("Already used on truck {vehicle}."))]))
+    .with_meta(json!({
+        "otherVisitId": other_id,
+        "otherVehicleNumber": vehicle,
+        "otherGateEntryRef": gate_ref,
+        "otherGrnRef": other_ref,
+        "financialYear": label,
+    }))
 }
 
 pub(crate) async fn approved_master_values(pool: &PgPool, kind: &str) -> Result<Vec<String>, ApiError> {
@@ -1585,6 +1754,18 @@ pub async fn correct_visit(
         Err(_) => return err(ApiError::new("SERVER_ERROR", "Something went wrong. Nothing was saved.", 500)),
     };
 
+    // S7-1: a corrected plate must not duplicate another open visit (supervisor override with reason).
+    let old_vehicle: String = row.try_get("vehicle_number").unwrap_or_default();
+    let still_inside = row.try_get::<String, _>("exit_status").is_ok_and(|exit| exit == "on_premises");
+    let plate_override = if still_inside && kpmpl_domain::plate_key(&old_vehicle) != kpmpl_domain::plate_key(&input.vehicle_number) {
+        match check_open_plate(&mut tx, &user, &input.vehicle_number, Some(id_uuid), "", input.duplicate_override_reason.as_deref()).await {
+            Ok(used) => used,
+            Err(error) => return err(error),
+        }
+    } else {
+        None
+    };
+
     let update_result = sqlx::query(
         r#"
         UPDATE receiving_visits SET
@@ -1617,6 +1798,11 @@ pub async fn correct_visit(
     if let Err(error) = add_timeline_event_tx(&mut *tx, Some(&id_uuid), None, &user.display_name, "corrected", Some(input.reason.as_str()), "app").await {
         tracing::error!(%error, "Timeline write failed");
         return err(accounting_database_error());
+    }
+    if let Some(used) = &plate_override {
+        if let Err(error) = record_open_plate_override(&mut tx, &user, &headers, id_uuid, &input.vehicle_number, used).await {
+            return err(error);
+        }
     }
 
     if tx.commit().await.is_err() {
@@ -2141,10 +2327,25 @@ pub async fn record_grn(
                     return err(error);
                 }
             }
+            // R8-1: unique per financial year after trim, space-collapse and case-folding.
+            let fy: i32 = visit.try_get("grn_fy").unwrap_or_else(|_| kpmpl_domain::financial_year(now));
+            if let Err(error) = check_grn_unique(&mut tx, id_uuid, fy, reference).await {
+                return err(error);
+            }
             let saved = sqlx::query(
                 "UPDATE receiving_visits SET grn_status = 'reference_recorded', official_grn_ref = $1,
                     updated_at = $2, version = version + 1 WHERE id = $3 RETURNING *",
             ).bind(reference).bind(now).bind(id_uuid).fetch_one(&mut *tx).await;
+            // A clash that slipped past the check (e.g. a DataMan sync in between) hits the unique index.
+            if let Err(sqlx::Error::Database(db)) = &saved {
+                if db.constraint() == Some("uq_receiving_visits_grn_key_fy") {
+                    return err(ApiError::new(
+                        "GRN_ALREADY_USED",
+                        &format!("GRN {reference} is already linked to another truck in FY {}. Check the GRN No. in DataMan.", kpmpl_domain::financial_year_label(fy)),
+                        409,
+                    ));
+                }
+            }
             let detail = match handwritten {
                 Some(previous) => format!("Official GRN {reference} linked to handwritten GRN {previous}"),
                 None => reference.to_owned(),
@@ -2217,7 +2418,8 @@ const QC_QUEUE_FILTER: &str = r#"v.qc_status IN ('pending', 'in_progress', 'subm
                  AND v.exit_status = 'on_premises'
                  AND COALESCE(v.arrived_at, v.created_at) < NOW() - INTERVAL '7 days'
              )
-             AND NOT (v.created_by = 'erp_automation' AND v.qc_status = 'pending' AND v.exit_status = 'exited') AND ($1 = '' OR strpos(lower(concat_ws(' ', v.vehicle_number, v.official_gate_entry_ref, v.supplier_display_name)), lower($1)) > 0)"#;
+             AND NOT (v.created_by = 'erp_automation' AND v.qc_status = 'pending' AND v.exit_status = 'exited') AND ($1 = '' OR strpos(lower(concat_ws(' ', v.vehicle_number, v.official_gate_entry_ref, v.supplier_display_name)), lower($1)) > 0
+                  OR (kpmpl_plate_key($1) <> '' AND strpos(v.vehicle_number_key, kpmpl_plate_key($1)) > 0))"#;
 
 /// GET /qc/queue
 pub async fn get_qc_queue(

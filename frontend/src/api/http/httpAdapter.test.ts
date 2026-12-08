@@ -120,6 +120,9 @@ describe('error mapping', () => {
 
   it.each([
     ['DUPLICATE_CANDIDATE', 409, { existingId: 'v9' }],
+    // Round 9 S7-1 / R8-1: kept as-is so the 409 message and override are shown, not DOMAIN_RULE.
+    ['VEHICLE_ALREADY_INSIDE', 409, { existingId: 'v9', canOverride: true }],
+    ['GRN_ALREADY_USED', 409, { otherVehicleNumber: 'MH20QA1001' }],
     ['VERSION_CONFLICT', 409, { currentVersion: 4 }],
     ['DOMAIN_RULE', 422, {}],
     ['FORBIDDEN', 403, {}],

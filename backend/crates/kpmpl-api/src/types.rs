@@ -155,6 +155,9 @@ pub struct CreateReceivingVisitInput {
     /// U11: the gate may correct a wrong DataMan plate, with a reason (10-300 chars).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vehicle_override_reason: Option<String>,
+    /// S7-1: a supervisor may record a second open visit for the same plate, with a reason (10-300 chars).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duplicate_override_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -171,6 +174,9 @@ pub struct CorrectVisitInput {
     pub notes: Option<String>,
     pub gross_weight: Quantity,
     pub reason: String,
+    /// S7-1: see CreateReceivingVisitInput::duplicate_override_reason.
+    #[serde(default)]
+    pub duplicate_override_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

@@ -185,6 +185,8 @@ export interface CreateReceivingVisitInput {
   notes?: string;
   /** U11: reason for correcting a wrong DataMan plate (10-300 characters). */
   vehicleOverrideReason?: string;
+  /** S7-1: supervisor reason (10-300 characters) to allow a second open visit for the same plate. */
+  duplicateOverrideReason?: string;
 }
 
 export interface VisitListQuery {

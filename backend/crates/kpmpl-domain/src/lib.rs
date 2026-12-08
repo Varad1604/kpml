@@ -2,6 +2,9 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+pub mod normalise;
+pub use normalise::{financial_year, financial_year_label, grn_key, plate_key};
+
 // ============================================================================
 // TIME TYPES (ADR-027)
 // ============================================================================

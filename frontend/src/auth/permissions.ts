@@ -53,6 +53,12 @@ export function capsFor(role: RoleCode): Capability[] {
   return grants[role];
 }
 
+/** S7-1: roles the API lets override "vehicle already inside" with a reason (mirrors PLATE_OVERRIDE_ROLES). */
+export const PLATE_OVERRIDE_ROLES: readonly RoleCode[] = ['gate_doc_authority', 'admin'];
+export function canOverrideOpenPlate(user: User | null): boolean {
+  return !!user && user.active !== false && user.roles.some((r) => PLATE_OVERRIDE_ROLES.includes(r));
+}
+
 export function can(user: User | null, cap: Capability): boolean {
   if (cap === 'overview.view' && user?.overviewAllowed !== undefined) return user.active && user.overviewAllowed;
   return !!user && user.active !== false && user.roles.some((r) => capsFor(r)?.includes(cap));

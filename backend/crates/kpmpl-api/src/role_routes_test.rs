@@ -54,7 +54,7 @@ async fn seed_package_visit(pool: &PgPool) -> sqlx::Result<Uuid> {
     sqlx::query(
         "INSERT INTO receiving_visits (id,official_gate_entry_ref,vehicle_number,supplier_display_name,
          material_display_name,created_by,qc_status,exit_status,grn_status,official_grn_ref)
-         VALUES ($1,$2,'MH12AB1234','Supplier','Material','fixture','accepted','exited','reference_recorded','GRN-FIXTURE')",
+         VALUES ($1,$2,'MH12AB1234','Supplier','Material','fixture','accepted','exited','reference_recorded','GRN-FIXTURE-' || $1::text)",
     ).bind(id).bind(id.to_string()).execute(pool).await?;
     Ok(id)
 }
@@ -810,7 +810,8 @@ async fn audited_write_role_matrix(pool: PgPool) -> Result<(), Box<dyn std::erro
             .add_header("x-requested-with", "kpmpl-web")
             .add_header("idempotency-key", Uuid::now_v7().to_string())
             .json(
-                &json!({"officialGateEntryRef":entry,"vehicleNumber":"MH12AB1234",
+                // S7-1: one open visit per plate, so each role's fixture truck has its own plate.
+                &json!({"officialGateEntryRef":entry,"vehicleNumber":format!("MH12 {}", role.replace('_', "-").to_uppercase()),
                 "supplierDisplayName":"Supplier","materialDisplayName":"Material",
                 "grossWeight":{"value":"20000","unit":"kg"},"notes":"Manual entry: QA test truck"}),
             )
@@ -898,7 +899,7 @@ async fn audited_write_role_matrix(pool: PgPool) -> Result<(), Box<dyn std::erro
                 .add_header("x-requested-with", "kpmpl-web")
                 .add_header("idempotency-key", Uuid::now_v7().to_string())
                 .add_header("if-match", "1")
-                .json(&json!({"officialGrnRef":"GRN-A","verifiedInDataManByStaff":true}))
+                .json(&json!({"officialGrnRef":format!("GRN-EXIT-{role}"),"verifiedInDataManByStaff":true}))
                 .await.assert_status_ok();
             exit(now + chrono::Duration::hours(1), "2").await.assert_status(StatusCode::CONFLICT);
             exit(now - chrono::Duration::hours(3), "2").await.assert_status(StatusCode::CONFLICT);
@@ -1139,7 +1140,7 @@ async fn audited_write_role_matrix(pool: PgPool) -> Result<(), Box<dyn std::erro
             match case.route {
                 "/receiving-visits/{id}/exit" => {
                     // Fixed arrival so the fixed exit time stays valid under the R4-G1 lower bound.
-                    sqlx::query("UPDATE receiving_visits SET qc_status='accepted', tare_weight_value='8000', grn_status='reference_recorded', official_grn_ref='GRN-FIXTURE', arrived_at='2026-12-05T08:00:00Z' WHERE id=$1")
+                    sqlx::query("UPDATE receiving_visits SET qc_status='accepted', tare_weight_value='8000', grn_status='reference_recorded', official_grn_ref='GRN-FIXTURE-' || $1::text, arrived_at='2026-12-05T08:00:00Z' WHERE id=$1")
                         .bind(id).execute(&pool).await?;
                 }
                 "/receiving-visits/{id}/grn-links" => {
@@ -1245,6 +1246,14 @@ async fn audited_write_role_matrix(pool: PgPool) -> Result<(), Box<dyn std::erro
             // V-3: an invoice number is unique per supplier per financial year.
             if body.get("invoiceRef").is_some() {
                 body["invoiceRef"] = json!(format!("INV-{role}").replace('_', "-"));
+            }
+            // R8-1: an official GRN is unique per financial year, so each role links its own.
+            if body.get("officialGrnRef").is_some() {
+                body["officialGrnRef"] = json!(format!("GRN-A-{role}").replace('_', "-"));
+            }
+            // S7-1: one open visit per plate, so each role corrects to its own plate.
+            if case.route == "/receiving-visits/{id}" {
+                body["vehicleNumber"] = json!(format!("MH12 FIX {}", role.replace('_', "-").to_uppercase()));
             }
             match case.route {
                 "/head-office/reviews" => body["packageId"] = json!(id),
