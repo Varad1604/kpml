@@ -21,6 +21,11 @@ const ROLES: &[&str] = &[
     "admin",
 ];
 
+const R64_MATERIAL_GATE: &str = "DHOGate 2026 QA-R64-MATERIAL";
+const R64_SUPPLIER_GATE: &str = "DHOGate 2026 QA-R64-SUPPLIER";
+const R64_UNAPPROVED_MATERIAL: &str = "QA-R64-unapproved-material";
+const R64_UNAPPROVED_SUPPLIER: &str = "QA-R64-unapproved-supplier";
+
 struct Case {
     method: Method,
     route: &'static str,
@@ -81,6 +86,7 @@ async fn audited_write_role_matrix(pool: PgPool) -> Result<(), Box<dyn std::erro
         pool: pool.clone(),
         dataman_url: None,
         erp: None,
+        test_gate_prefills: std::collections::HashMap::new(),
         erp_automation: Some(crate::erp_automation::ErpAutomation {
             pool: pool.clone(),
             erp: None,
@@ -1472,5 +1478,227 @@ async fn supplier_seed_uses_recent_raw_deliveries(pool: PgPool) -> sqlx::Result<
     let picker = super::handlers::approved_master_values(&pool, "supplier").await.unwrap();
     assert!(picker.iter().any(|v| v == "NOORANI TRADERS"));
     assert!(!picker.iter().any(|v| v == "SHREEJEE BEARINGS" || v == "QA-R64-old supplier"));
+    Ok(())
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore = "requires disposable PostgreSQL"]
+async fn dataman_confirmed_save_bypasses_unapproved_masters(
+    pool: PgPool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dataman_prefills = std::collections::HashMap::from([
+        (
+            R64_MATERIAL_GATE.to_string(),
+            json!({
+                "entry": {
+                    "vehicle": "QA-R64-MATERIAL-TRUCK",
+                    "supplier": "QA-R64-approved-supplier",
+                    "remark": "QA-R64 DataMan confirmed load"
+                },
+                "material": R64_UNAPPROVED_MATERIAL,
+                "weighment": {"gross": "12000.000"}
+            }),
+        ),
+        (
+            R64_SUPPLIER_GATE.to_string(),
+            json!({
+                "entry": {
+                    "vehicle": "QA-R64-SUPPLIER-TRUCK",
+                    "supplier": R64_UNAPPROVED_SUPPLIER,
+                    "remark": "QA-R64 DataMan confirmed load"
+                },
+                "material": "WASTE KRAFT",
+                "weighment": {"gross": "13000.000"}
+            }),
+        ),
+    ]);
+    let document_root =
+        std::env::temp_dir().join(format!("kpmpl-r64-dataman-test-{}", Uuid::now_v7()));
+    let docs = kpmpl_infra::docstore::DocumentStore::new(&document_root);
+    docs.ensure_ready().await?;
+    let state = Arc::new(AppState {
+        package_allows_handwritten_grn: false,
+        overview_roles: super::handlers::overview_roles(None),
+        pool: pool.clone(),
+        dataman_url: None,
+        erp: None,
+        test_gate_prefills: dataman_prefills,
+        erp_automation: None,
+        clamav: kpmpl_infra::clamav::ClamAvClient::new(
+            "127.0.0.1:3310".to_string(),
+            std::time::Duration::from_secs(3),
+        ),
+        docs,
+        login_limiter: kpmpl_infra::ratelimit::LoginLimiter::default(),
+        max_upload_bytes: 1024 * 1024,
+    });
+    let server = TestServer::new(
+        Router::new()
+            .nest(
+                "/api/v1",
+                crate::guards::guarded_api_routes(state.clone()),
+            )
+            .with_state(state)
+            .layer(middleware::from_fn(crate::guards::json_errors))
+            .layer(middleware::from_fn(stamp_request_path)),
+    );
+
+    sqlx::query("INSERT INTO master_items (kind,value,approved,source,approved_by)
+        VALUES ('supplier','QA-R64-approved-supplier',true,'admin','QA-R64 test')")
+        .execute(&pool)
+        .await?;
+    for (kind, value) in [
+        ("material", R64_UNAPPROVED_MATERIAL),
+        ("supplier", R64_UNAPPROVED_SUPPLIER),
+    ] {
+        sqlx::query("INSERT INTO master_items (kind,value,source) VALUES ($1,$2,'dataman')")
+            .bind(kind)
+            .bind(value)
+            .execute(&pool)
+            .await?;
+        let approved: bool = sqlx::query_scalar(
+            "SELECT approved FROM master_items WHERE kind=$1 AND value=$2",
+        )
+        .bind(kind)
+        .bind(value)
+        .fetch_one(&pool)
+        .await?;
+        assert!(!approved, "{kind} {value} must be unapproved");
+    }
+
+    let password_salt = Uuid::now_v7().to_string();
+    let password_hash = auth::hash_password("QA-R64 disposable test password", &password_salt)
+        .map_err(|error| error.to_string())?;
+    sqlx::query("INSERT INTO users (username,password_hash,password_salt,display_name,roles_json)
+        VALUES ('qa-r64-dataman-gate',$1,$2,'QA-R64 gate', $3)")
+        .bind(&password_hash)
+        .bind(&password_salt)
+        .bind(json!(["gate"]).to_string())
+        .execute(&pool)
+        .await?;
+    let login = server
+        .post("/api/v1/auth/login")
+        .add_header("host", "kpmpl.test")
+        .add_header("forwarded", "proto=https")
+        .add_header("x-requested-with", "kpmpl-web")
+        .json(&json!({
+            "username": "qa-r64-dataman-gate",
+            "password": "QA-R64 disposable test password"
+        }))
+        .await;
+    login.assert_status_ok();
+    let cookie = login
+        .headers()
+        .get_all("set-cookie")
+        .iter()
+        .find_map(|header| match header.to_str() {
+            Ok(value) if value.starts_with(auth::COOKIE_NAME) => {
+                Some(value.split(';').next().unwrap_or_default().to_string())
+            }
+            _ => None,
+        })
+        .expect("secure session cookie");
+
+    let cases = [
+        (
+            R64_MATERIAL_GATE,
+            "QA-R64-MATERIAL-TRUCK",
+            "QA-R64-approved-supplier",
+            R64_UNAPPROVED_MATERIAL,
+        ),
+        (
+            R64_SUPPLIER_GATE,
+            "QA-R64-SUPPLIER-TRUCK",
+            R64_UNAPPROVED_SUPPLIER,
+            "WASTE KRAFT",
+        ),
+    ];
+    for (gate_ref, vehicle, supplier, material) in cases {
+        sqlx::query("INSERT INTO receiving_visits
+            (official_gate_entry_ref,vehicle_number,supplier_display_name,material_display_name,created_by,exit_status)
+            VALUES ($1,$2,$3,$4,'erp_automation','on_premises')")
+            .bind(gate_ref)
+            .bind(vehicle)
+            .bind(supplier)
+            .bind(material)
+            .execute(&pool)
+            .await?;
+
+        let response = server
+            .post("/api/v1/receiving-visits")
+            .add_header("cookie", &cookie)
+            .add_header("x-requested-with", "kpmpl-web")
+            .add_header("idempotency-key", Uuid::now_v7().to_string())
+            .json(&json!({
+                "officialGateEntryRef": gate_ref,
+                "vehicleNumber": vehicle,
+                "supplierDisplayName": supplier,
+                "materialDisplayName": material,
+                "grossWeight": {"value": "12000", "unit": "kg"}
+            }))
+            .await;
+        assert!(
+            response.status_code().is_success(),
+            "DataMan-confirmed save returned {}: {}",
+            response.status_code(),
+            response.text()
+        );
+        assert_ne!(
+            response.json::<Value>()["error"]["code"],
+            "UNKNOWN_MASTER"
+        );
+
+        let (saved_supplier, saved_material, saved_notes, created_by): (
+            String,
+            String,
+            Option<String>,
+            String,
+        ) = sqlx::query_as("SELECT supplier_display_name,material_display_name,notes,created_by
+                FROM receiving_visits WHERE official_gate_entry_ref=$1")
+                .bind(gate_ref)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(saved_supplier, supplier);
+        assert_eq!(saved_material, material);
+        assert_eq!(saved_notes.as_deref(), Some("QA-R64 DataMan confirmed load"));
+        assert_eq!(created_by, "erp_automation");
+        let confirmed: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM timeline_events
+             WHERE visit_id=(SELECT id FROM receiving_visits WHERE official_gate_entry_ref=$1)
+             AND action='gate_confirmed')",
+        )
+        .bind(gate_ref)
+        .fetch_one(&pool)
+        .await?;
+        assert!(confirmed, "the route must persist the gate confirmation");
+    }
+
+    let manual = server
+        .post("/api/v1/receiving-visits")
+        .add_header("cookie", &cookie)
+        .add_header("x-requested-with", "kpmpl-web")
+        .add_header("idempotency-key", Uuid::now_v7().to_string())
+        .json(&json!({
+            "officialGateEntryRef": "QA-R64-manual-unapproved-material",
+            "vehicleNumber": "QA-R64-MANUAL-TRUCK",
+            "supplierDisplayName": "QA-R64-approved-supplier",
+            "materialDisplayName": R64_UNAPPROVED_MATERIAL,
+            "grossWeight": {"value": "12000", "unit": "kg"},
+            "notes": "QA-R64 manual test entry"
+        }))
+        .await;
+    manual.assert_status(StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        manual.json::<Value>()["error"]["code"],
+        "UNKNOWN_MASTER"
+    );
+    let manual_created = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (SELECT 1 FROM receiving_visits WHERE official_gate_entry_ref='QA-R64-manual-unapproved-material')"
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert!(!manual_created);
+
+    tokio::fs::remove_dir(document_root).await?;
     Ok(())
 }

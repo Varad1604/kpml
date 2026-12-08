@@ -610,6 +610,8 @@ Read-only PostgreSQL snapshot on 8 December 2026, grouped by the original materi
 
 G1 verification: the wizard regression failed on the missing note before implementation, then passed through save. The database route test covers seeded picker names and manual UNKNOWN_MASTER. Rust 50, Vitest 215, TypeScript clean. Files include the raw-grade migration, handlers and role route tests, receiving wizard and tests, Admin master screen, navigation and HTTP adapter.
 
+G1 backend follow-up: an authenticated API test uses the real create-visit route with a test-only successful DataMan prefill and disposable PostgreSQL. It verifies sync-created visits save when the material is unapproved and when the supplier is unapproved, and that a manual entry with the same unknown material is rejected with 422 UNKNOWN_MASTER. The focused database test passed. Files: handlers.rs, main.rs, role_routes_test.rs.
+
 ## G2 · Supplier approval
 
 The baseline migration approved every supplier. The additive supplier migration replaces baseline approvals using sync-created visits with an approved raw material and an arrival in the preceding 365 days. Existing named Admin approvals and inactive records are preserved. The same approved-master function serves manual validation and the picker. DataMan-confirmed entries retain their bypass. The database regression reproduces an engineering vendor and a stale supplier appearing in the picker, and checks both are excluded while NOORANI TRADERS remains.

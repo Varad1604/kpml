@@ -1,7 +1,7 @@
 //! Endpoint handlers matching the frontend's httpAdapter.ts contract.
 
 use crate::auth;
-use crate::erp::{within_limit, ErpRepo};
+use crate::erp::{within_limit, ErpError, ErpRepo};
 use crate::erp_automation::ErpAutomation;
 use crate::types::*;
 use axum::body::Bytes;
@@ -30,6 +30,8 @@ pub struct AppState {
     pub dataman_url: Option<String>,
     #[allow(dead_code)]
     pub erp: Option<ErpRepo>,
+    #[cfg(test)]
+    pub test_gate_prefills: HashMap<String, serde_json::Value>,
     #[allow(dead_code)]
     pub erp_automation: Option<ErpAutomation>,
     /// ClamAV 1.4 client: every uploaded PDF is scanned; scanner down => refused.
@@ -69,6 +71,21 @@ impl AppState {
     /// True when ERP read operations should source from DataMan (ERP_READ or HYBRID).
     pub fn erp_reads_enabled(&self) -> bool {
         matches!(self.erp_mode(), ErpMode::ErpRead | ErpMode::Hybrid)
+    }
+}
+
+async fn dataman_gate_prefill(
+    state: &AppState,
+    gate_entry_ref: &str,
+) -> Option<Result<Option<serde_json::Value>, ErpError>> {
+    #[cfg(test)]
+    if let Some(prefill) = state.test_gate_prefills.get(gate_entry_ref) {
+        return Some(Ok(Some(prefill.clone())));
+    }
+
+    match &state.erp {
+        Some(erp) => Some(within_limit(erp.gate_prefill(gate_entry_ref)).await),
+        None => None,
     }
 }
 
@@ -1228,10 +1245,7 @@ pub async fn create_visit(
     // Zero typing: when DataMan holds this gate entry its values win over anything sent.
     // R4-G6: a DataMan gate entry is only confirmed after a successful read-only DataMan
     // check; if DataMan can't be read the write is refused (503), never saved unchecked.
-    let gate_lookup = match &state.erp {
-        Some(erp) => Some(within_limit(erp.gate_prefill(&input.official_gate_entry_ref)).await),
-        None => None,
-    };
+    let gate_lookup = dataman_gate_prefill(&state, &input.official_gate_entry_ref).await;
     let checked = match crate::dataman_checks::gate_entry_check(&input.official_gate_entry_ref, gate_lookup) {
         Ok(found) => found,
         Err(error) => return err(error),

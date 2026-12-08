@@ -232,6 +232,8 @@ async fn run(shutdown: impl std::future::Future<Output = ()> + Send + 'static) -
         pool,
         dataman_url,
         erp,
+        #[cfg(test)]
+        test_gate_prefills: Default::default(),
         erp_automation: Some(automation),
         clamav,
         docs,
