@@ -25,6 +25,11 @@ import { L } from '../../lib/i18n';
 import { Bi } from '../../components/ui/Bi';
 import { DM_BADGE, FromDataMan, QuickReasons } from '../dataman/DataManBits';
 
+/** Reason chips for marking a document not applicable, reused when the Authority approves the mark (R9-2). */
+export const NA_REASON_CHIPS = ['Not issued by the supplier for this load.', 'Not required for this material.', 'Covered by another document in this package.', 'Supplier is exempt (no e-way bill needed).'];
+/** R9-2: the server needs an approval note of 10 to 300 characters. */
+export const naApprovalNoteOk = (note: string) => { const n = note.trim().length; return n >= 10 && n <= 300; };
+
 export const PackageStatusTag = ({ p }: { p: { status: DocumentPackageView['status'] } }) =>
   <Tag tone={statusMeta(p.status).tone}>{statusMeta(p.status).label}</Tag>;
 
@@ -109,6 +114,9 @@ export function Checklist({ p, mode, editable, onChanged, reviewing }: {
   const [naReason, setNaReason] = useState('');
   const [naErr, setNaErr] = useState<string>();
   const { user } = useAuth();
+  const [naApprove, setNaApprove] = useState<DocCategory | null>(null);
+  const [naApproveNote, setNaApproveNote] = useState('');
+  const [naApproveErr, setNaApproveErr] = useState<string>();
   const [naReject, setNaReject] = useState<DocCategory | null>(null);
   const [naRejectNote, setNaRejectNote] = useState('');
   const [naRejectErr, setNaRejectErr] = useState<string>();
@@ -144,9 +152,15 @@ export function Checklist({ p, mode, editable, onChanged, reviewing }: {
     const r = await w.run(`unna-${category}`, (k) => api.setNotApplicable(p.id, category, null, opts(k)));
     if (r.ok) onChanged(`${docCategoryMeta[category].label} is back on the checklist.`, r.data);
   }
-  async function approveNa(category: DocCategory) {
-    const r = await w.run(`naok-${category}`, (k) => api.decideNotApplicable(p.id, category, 'approve', null, opts(k)));
-    if (r.ok) onChanged(`${docCategoryMeta[category].label}: not applicable approved.`, r.data);
+  async function approveNa() {
+    if (!naApprove) return;
+    const note = naApproveNote.trim();
+    // R9-2: the server refuses an approval without a 10-300 character note.
+    if (!naApprovalNoteOk(note)) { setNaApproveErr('Enter a note of 10 to 300 characters saying why this paper is not needed.'); return; }
+    const category = naApprove;
+    const r = await w.run(`naok-${category}`, (k) => api.decideNotApplicable(p.id, category, 'approve', note, opts(k)));
+    if (r.ok) { onChanged(`${docCategoryMeta[category].label}: not applicable approved.`, r.data); setNaApprove(null); }
+    else if (r.error?.code === 'VALIDATION_FAILED') setNaApproveErr(r.error.fields.note);
   }
   async function rejectNa() {
     if (!naReject) return;
@@ -169,7 +183,7 @@ export function Checklist({ p, mode, editable, onChanged, reviewing }: {
 
   return (
     <>
-      <WriteError error={na || issue || removal ? null : w.error} className="mb-4" />
+      <WriteError error={na || naApprove || naReject || issue || removal ? null : w.error} className="mb-4" />
       <div className="hidden grid-cols-[44px_minmax(240px,1.1fr)_140px_minmax(0,1fr)_250px] gap-x-5 border-b border-rule pb-2 text-[15px] font-semibold uppercase tracking-[0.06em] text-muted lg:grid">
         <span>No.</span><span>Document</span><span>Status</span><span>Files and remarks</span><span className="sr-only">Actions</span>
       </div>
@@ -229,7 +243,7 @@ export function Checklist({ p, mode, editable, onChanged, reviewing }: {
                   )}
                   {gateEdit && i.state === 'not_applicable' && i.naApproval === 'pending_approval' && can(user, 'docs.submit') && (
                     <>
-                      <Button size="sm" variant="secondary" disabled={!!w.busy} onClick={() => approveNa(i.category)}>Approve N/A</Button>
+                      <Button size="sm" variant="secondary" disabled={!!w.busy} onClick={() => { setNaApprove(i.category); setNaApproveNote(i.notApplicableReason ?? ''); setNaApproveErr(undefined); w.setError(null); }}>Approve N/A</Button>
                       <Button size="sm" variant="ghost" className="!text-problem hover:!decoration-problem" disabled={!!w.busy}
                         onClick={() => { setNaReject(i.category); setNaRejectNote(''); setNaRejectErr(undefined); w.setError(null); }}>Reject N/A</Button>
                     </>
@@ -258,9 +272,18 @@ export function Checklist({ p, mode, editable, onChanged, reviewing }: {
       <FormDialog open={!!na} title="Mark not applicable?" confirmLabel="Mark not applicable" busy={!!w.busy} onCancel={() => setNa(null)} onConfirm={saveNa}>
         <p className="font-medium">{na && docCategoryMeta[na].label}</p>
         <WriteError error={w.error?.code === 'VALIDATION_FAILED' && naErr ? null : w.error} />
-        <QuickReasons options={['Not issued by the supplier for this load.', 'Not required for this material.', 'Covered by another document in this package.', 'Supplier is exempt (no e-way bill needed).']} onPick={(t) => { setNaReason(t); setNaErr(undefined); }} />
+        <QuickReasons options={NA_REASON_CHIPS} onPick={(t) => { setNaReason(t); setNaErr(undefined); }} />
         <TextAreaField label="Why it does not apply" required rows={2} maxLength={300} value={naReason} onChange={(e) => { setNaReason(e.target.value); setNaErr(undefined); }} error={naErr}
           hint="Head Office will see this reason." />
+      </FormDialog>
+      <FormDialog open={!!naApprove} title="Approve not applicable?" confirmLabel="Approve N/A" busy={!!w.busy} onCancel={() => setNaApprove(null)} onConfirm={approveNa}
+        confirmDisabled={!naApprovalNoteOk(naApproveNote)}>
+        <p className="font-medium">{naApprove && docCategoryMeta[naApprove].label}</p>
+        <WriteError error={w.error?.code === 'VALIDATION_FAILED' && naApproveErr ? null : w.error} />
+        <QuickReasons options={NA_REASON_CHIPS} onPick={(t) => { setNaApproveNote(t); setNaApproveErr(undefined); }} />
+        <TextAreaField label="Why this paper is not needed" required rows={2} maxLength={300} value={naApproveNote}
+          onChange={(e) => { setNaApproveNote(e.target.value); setNaApproveErr(undefined); }} error={naApproveErr}
+          hint="10 to 300 characters. Saved with the approval." />
       </FormDialog>
       <FormDialog open={!!naReject} title="Reject not applicable?" confirmLabel="Reject" busy={!!w.busy} onCancel={() => setNaReject(null)} onConfirm={rejectNa}>
         <p className="font-medium">{naReject && docCategoryMeta[naReject].label}</p>

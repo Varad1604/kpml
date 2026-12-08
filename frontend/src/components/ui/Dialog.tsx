@@ -4,9 +4,9 @@ import { Button } from './Button';
 import { DialogHead, dialogCls, dialogFoot } from './ConfirmDialog';
 
 /** Modal with a form body (for actions that need a reason or extra input). */
-export function FormDialog({ open, title, children, confirmLabel, onConfirm, onCancel, busy, danger, wide }: {
+export function FormDialog({ open, title, children, confirmLabel, onConfirm, onCancel, busy, danger, wide, confirmDisabled }: {
   open: boolean; title: string; children: ReactNode; confirmLabel: string; onConfirm: () => void; onCancel: () => void;
-  busy?: boolean; danger?: boolean; wide?: boolean;
+  busy?: boolean; danger?: boolean; wide?: boolean; confirmDisabled?: boolean;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
@@ -18,14 +18,14 @@ export function FormDialog({ open, title, children, confirmLabel, onConfirm, onC
   return (
     <dialog ref={ref} aria-label={title} onCancel={(e) => { e.preventDefault(); if (!busy) onCancel(); }}
       className={`${dialogCls} ${wide ? 'w-[min(94vw,640px)]' : 'w-[min(92vw,480px)]'}`}>
-      <SafeForm onSubmit={(e) => { e.preventDefault(); onConfirm(); }} noValidate>
+      <SafeForm onSubmit={(e) => { e.preventDefault(); if (!confirmDisabled) onConfirm(); }} noValidate>
         <DialogHead title={title} onClose={onCancel} disabled={busy} />
         <div className="max-h-[70vh] overflow-y-auto px-5 pt-4 sm:px-6">
           <div className="flex flex-col gap-4 text-[16px] text-ink">{open && children}</div>
         </div>
         <div className={dialogFoot}>
           <Button variant="ghost" onClick={onCancel} disabled={busy}>Cancel</Button>
-          <Button type="submit" variant={danger ? 'dangerSolid' : 'primary'} loading={busy}>{confirmLabel}</Button>
+          <Button type="submit" variant={danger ? 'dangerSolid' : 'primary'} loading={busy} disabled={confirmDisabled}>{confirmLabel}</Button>
         </div>
       </SafeForm>
     </dialog>
