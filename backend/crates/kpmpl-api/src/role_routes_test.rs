@@ -599,6 +599,18 @@ async fn audited_write_role_matrix(pool: PgPool) -> Result<(), Box<dyn std::erro
             sqlx::query("INSERT INTO document_packages (package_ref,supplier_display_name,created_by,status)
                 SELECT 'QA-R63-package-' || n,'QA-R63-' || lpad(n::text, 3, '0'),'QA-R63-fixture','ready_for_gate_check'
                 FROM generate_series(1,53) n").execute(&pool).await?;
+            sqlx::query("INSERT INTO document_packages (package_ref,invoice_ref,supplier_display_name,created_by,status)
+                VALUES ('QA-R64-PKG-3857','QA-R64-INV-6','QA-R64-Search Vendor','QA-R64-fixture','draft')")
+                .execute(&pool).await?;
+            for search in ["pkg-3857", "QA-R64-INV-6", "QA-R64-Search%20Vendor"] {
+                let response = server.get(&format!("/api/v1/document-packages?search={search}"))
+                    .add_header("cookie",&cookie).await;
+                response.assert_status_ok();
+                let result = response.json::<Value>();
+                assert_eq!(result["data"]["total"], 1);
+                assert_eq!(result["data"]["counts"]["draft"], 1);
+                assert_eq!(result["data"]["data"][0]["packageRef"], "QA-R64-PKG-3857");
+            }
             let response = server.get("/api/v1/document-packages?page=2&sort=supplier&status=ready_for_gate_check")
                 .add_header("cookie", &cookie).await;
             response.assert_status_ok();

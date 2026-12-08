@@ -686,3 +686,11 @@ The acceptance guard returned a generic forbidden error and the decision card fi
 The handwritten write stored the reference and date without updating status. The additive migration backfills existing handwritten-only records. The write now returns handwritten_recorded, while official reconciliation still returns reference_recorded. The pending-official register filter covers both missing and handwritten GRNs, matching the counts. The package guard checks QC and exit independently and uses the configured GRN policy for creation, edits and submission. The same policy drives package selection in the web app.
 
 Files include the handwritten status migration, handlers.rs, main.rs, role_routes_test.rs, the API types and adapters, status labels, register, document pages and displayFormatting.test.tsx. The new label test reproduced a render crash before the fix. Database tests cover no GRN, handwritten, official reconciliation, default rejection with the specified message, and successful package creation under both policies. Rust 51, Vitest 218, TypeScript clean.
+
+## G6 · Signed-in footer and document-package search
+
+The version footer was shown only on the login page, and the document-package list handler ignored its search parameter. A shared footer now shows v0.6.4 on signed-in pages, and package search matches package reference, invoice reference, and supplier for both returned rows and status counts. The mock adapter searches the same package fields.
+
+Tests: `audited_write_role_matrix` checks API searches by package reference, invoice reference, and supplier, including matching counts. `phase2.test.ts` checks package-reference search in the mock adapter. Current verification: Rust 51, Vitest 219, TypeScript clean.
+
+Files: backend/crates/kpmpl-api/src/handlers.rs, backend/crates/kpmpl-api/src/role_routes_test.rs, frontend/src/api/mock/mockAdapter.ts, frontend/src/api/mock/phase2.test.ts, frontend/src/components/layout/AppShell.tsx, frontend/src/features/auth/LoginPage.tsx, frontend/src/components/layout/VersionFooter.tsx.

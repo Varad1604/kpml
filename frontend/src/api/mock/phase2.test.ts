@@ -39,6 +39,13 @@ async function cleared(supplier?: string) {
 describe('v0.8.3 Phase 2 rules (mock)', () => {
   beforeEach(() => { mockControls.set({ latencyMs: 0, failNextWrite: false }); resetDemoData(); });
 
+  it('searches the package reference and returns matching counts', async () => {
+    await api.login('demo-docs', MOCK_DEMO_PASSWORD);
+    const result = await api.packagePage({ page: 1, sort: 'newest', status: '', search: 'pkg-0003' });
+    expect(result.data.map(p => p.packageRef)).toEqual(['DEMO-PKG-0003']);
+    expect(result.total).toBe(1);
+  });
+
   it('B-06/B-07: exit needs a QC decision; accepted loads need a GRN before exit; a rejected load leaves but gets no GRN', async () => {
     const v = await newVisit();
     await gate((ver) => api.recordTare(v.id, { value: '5000.000' }, o('t1', ver)), v.id);

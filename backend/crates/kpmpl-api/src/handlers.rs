@@ -3156,7 +3156,10 @@ pub async fn list_packages(
     if let Err(error) = authorize(&user, "docs.view") {
         return err(error);
     }
-    let counts = match sqlx::query_as::<_, (String, i64)>("SELECT status, count(*) FROM document_packages GROUP BY status").fetch_all(&state.pool).await {
+    let search = q.search.as_deref().unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ");
+    const MATCH: &str = "($1 = '' OR strpos(lower(regexp_replace(concat_ws(' ',p.package_ref,p.invoice_ref,p.supplier_display_name),'[[:space:]]+',' ','g')),lower($1)) > 0)";
+    let count_sql = format!("SELECT status, count(*) FROM document_packages p WHERE {MATCH} GROUP BY status");
+    let counts = match sqlx::query_as::<_, (String, i64)>(&count_sql).bind(&search).fetch_all(&state.pool).await {
         Ok(rows) => rows.into_iter().collect(),
         Err(_) => return err(ApiError::new("SERVER_ERROR", "Unable to count packages.", 500)),
     };
@@ -3167,8 +3170,8 @@ pub async fn list_packages(
         Some("supplier") => "lower(p.supplier_display_name) ASC",
         _ => "p.created_at DESC",
     };
-    let sql = format!("SELECT p.* FROM document_packages p WHERE cardinality($1::text[])=0 OR p.status=ANY($1) ORDER BY {sort}, p.id LIMIT $2 OFFSET $3");
-    let rows = match sqlx::query(&sql).bind(q.statuses()).bind(q.limit()).bind(offset).fetch_all(&state.pool).await {
+    let sql = format!("SELECT p.* FROM document_packages p WHERE {MATCH} AND (cardinality($2::text[])=0 OR p.status=ANY($2)) ORDER BY {sort}, p.id LIMIT $3 OFFSET $4");
+    let rows = match sqlx::query(&sql).bind(&search).bind(q.statuses()).bind(q.limit()).bind(offset).fetch_all(&state.pool).await {
         Ok(rows) => rows,
         Err(_) => return err(ApiError::new("SERVER_ERROR", "Unable to load packages.", 500)),
     };
