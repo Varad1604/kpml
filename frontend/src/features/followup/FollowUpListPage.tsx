@@ -100,7 +100,7 @@ export function FollowUpListPage() {
 
   return (
     <>
-      <PageHeader title="Tare / Exit / GRN" description="Weigh the empty truck and confirm the DataMan GRN for accepted loads before recording exit." />
+      <PageHeader title="Tare / Exit / GRN" description="Tare may be recorded before QC. Exit stays blocked until QC makes a final decision and the required GRN is confirmed." />
       <ListCard>
         <ListToolbar>
           <Tabs label="Follow-up step" active={tab} onSelect={(k) => setParams((p) => { p.set('tab', k); return p; })}

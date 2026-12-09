@@ -373,6 +373,32 @@ async fn audited_write_role_matrix(pool: PgPool) -> Result<(), Box<dyn std::erro
             assert_eq!(session.json::<Value>()["data"]["overviewAllowed"], true);
         }
         assert_eq!(me.json::<Value>()["data"]["roles"], json!([role]));
+        if ["gate", "gate_doc_authority"].contains(role) {
+            let visit_id = Uuid::now_v7();
+            sqlx::query("INSERT INTO receiving_visits
+                (id,official_gate_entry_ref,vehicle_number,supplier_display_name,material_display_name,
+                 gross_weight_value,gross_weight_unit,qc_status,exit_status,created_by)
+                VALUES ($1,$2,'MH12AB1234','Supplier','Material','21000','kg','pending','on_premises','fixture')")
+                .bind(visit_id).bind(format!("QA-C2-{role}-{visit_id}"))
+                .execute(&pool).await?;
+            let tare = server.post(&format!("/api/v1/receiving-visits/{visit_id}/weighments"))
+                .add_header("cookie", &cookie)
+                .add_header("x-requested-with", "kpmpl-web")
+                .add_header("idempotency-key", Uuid::now_v7().to_string())
+                .add_header("if-match", "1")
+                .json(&json!({"value":"8000","unit":"kg"}))
+                .await;
+            tare.assert_status_ok();
+            let exit = server.post(&format!("/api/v1/receiving-visits/{visit_id}/exit"))
+                .add_header("cookie", &cookie)
+                .add_header("x-requested-with", "kpmpl-web")
+                .add_header("idempotency-key", Uuid::now_v7().to_string())
+                .add_header("if-match", "2")
+                .json(&json!({"physicalExitAt":chrono::Utc::now().to_rfc3339(),"millChecksConfirmed":true}))
+                .await;
+            exit.assert_status(StatusCode::CONFLICT);
+            assert!(exit.text().contains("A final QC decision is required"), "{}", exit.text());
+        }
         if *role == "gate" {
             let route = "/api/v1/receiving-visits";
             let key = Uuid::now_v7().to_string();

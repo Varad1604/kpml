@@ -35,7 +35,7 @@ const cardsByRole: Record<RoleCode, { main: HomeCard[]; more: HomeCard[] }> = {
   gate: {
     main: [
       { id: 'new', title: 'New truck', desc: 'Pick the truck from DataMan and confirm.', to: '/receiving/new', icon: Truck, count: 'today', countText: (n) => `${n} today` },
-      { id: 'tare', title: 'Weigh empty truck', desc: 'Truck is unloaded and back on the weighbridge.', to: '/gate/follow-up?tab=needs_tare', icon: Scale, count: 'needsTare', countText: waiting },
+      { id: 'tare', title: 'Weigh empty truck', desc: 'Record tare before QC if needed; exit waits for a final QC decision.', to: '/gate/follow-up?tab=needs_tare', icon: Scale, count: 'needsTare', countText: waiting },
       { id: 'exit', title: 'Let truck out', desc: 'Weighed truck is ready to leave the mill.', to: '/gate/follow-up?tab=ready_exit', icon: DoorOpen, count: 'readyExit', countText: waiting },
       { id: 'grn', title: 'Enter GRN No.', desc: 'Confirm the GRN number read from DataMan.', to: '/gate/follow-up?tab=grn_pending', icon: Receipt, count: 'grnPending', countText: waiting },
     ],
@@ -50,7 +50,7 @@ const cardsByRole: Record<RoleCode, { main: HomeCard[]; more: HomeCard[] }> = {
   gate_doc_authority: {
     main: [
       { id: 'new', title: 'New truck', desc: 'Pick the truck from DataMan and confirm.', to: '/receiving/new', icon: Truck, count: 'today', countText: (n) => `${n} today` },
-      { id: 'tare', title: 'Weigh empty truck', desc: 'Truck is unloaded and back on the weighbridge.', to: '/gate/follow-up?tab=needs_tare', icon: Scale, count: 'needsTare', countText: waiting },
+      { id: 'tare', title: 'Weigh empty truck', desc: 'Record tare before QC if needed; exit waits for a final QC decision.', to: '/gate/follow-up?tab=needs_tare', icon: Scale, count: 'needsTare', countText: waiting },
       { id: 'exit', title: 'Let truck out', desc: 'Weighed truck is ready to leave the mill.', to: '/gate/follow-up?tab=ready_exit', icon: DoorOpen, count: 'readyExit', countText: waiting },
       { id: 'grn', title: 'Enter GRN No.', desc: 'Confirm the GRN number read from DataMan.', to: '/gate/follow-up?tab=grn_pending', icon: Receipt, count: 'grnPending', countText: waiting },
       { id: 'dprep', title: 'Documents to prepare', desc: 'Attach the papers for each supplier invoice.', to: '/documents', icon: FileText, count: 'docsPrep', countText: waiting },

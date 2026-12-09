@@ -18,6 +18,7 @@ vi.mock('../../auth/AuthContext', () => ({ useAuth: () => ({ user: current }) })
 const { homeCardsFor } = await import('./homeCards');
 const { ErpPanel } = await import('../documents/shared');
 const { Timeline } = await import('../../components/ui/Timeline');
+const { FollowUpListPage } = await import('../followup/FollowUpListPage');
 
 describe('Home cards of the live app', () => {
   it('Gate Operator + Document Authority gets the Gate jobs first, then the document jobs', () => {
@@ -30,6 +31,17 @@ describe('Home cards of the live app', () => {
 
   it('the Document Operator keeps the document jobs only', () => {
     expect(homeCardsFor(user(['gate_doc'])).main.map((card) => card.to)).toEqual(['/documents', '/documents?tab=ready', '/documents?tab=fix']);
+  });
+
+  it('explains that tare may precede QC but exit waits for a final QC decision', () => {
+    current = user(['gate']);
+    const tare = homeCardsFor(current).main.find((card) => card.id === 'tare');
+    expect(tare?.desc).toContain('before QC');
+    expect(tare?.desc).toContain('final QC decision');
+
+    const html = renderToStaticMarkup(<MemoryRouter><FollowUpListPage /></MemoryRouter>);
+    expect(html).toContain('Tare may be recorded before QC');
+    expect(html).toContain('Exit stays blocked until QC makes a final decision');
   });
 
   it('the QC decisions card needs qc.decide: not for the QC operator, yes for the reviewer', () => {
