@@ -837,7 +837,8 @@ async fn audited_write_role_matrix(pool: PgPool) -> Result<(), Box<dyn std::erro
             .add_header("idempotency-key", Uuid::now_v7().to_string())
             .json(
                 // S7-1: one open visit per plate, so each role's fixture truck has its own plate.
-                &json!({"officialGateEntryRef":entry,"vehicleNumber":format!("MH12 {}", role.replace('_', "-").to_uppercase()),
+                // R10-1: in Indian format (MH12CR0001, MH12CR0002, ... by role).
+                &json!({"officialGateEntryRef":entry,"vehicleNumber":format!("MH12CR{:04}", ROLES.iter().position(|r| r == role).unwrap_or(0) + 1),
                 "supplierDisplayName":"Supplier","materialDisplayName":"Material",
                 "grossWeight":{"value":"20000","unit":"kg"},"notes":"Manual entry: QA test truck"}),
             )
@@ -1295,8 +1296,9 @@ async fn audited_write_role_matrix(pool: PgPool) -> Result<(), Box<dyn std::erro
                 body["officialGrnRef"] = json!(format!("GRN-A-{role}").replace('_', "-"));
             }
             // S7-1: one open visit per plate, so each role corrects to its own plate.
+            // R10-1: in Indian format (MH12FX0001, MH12FX0002, ... by role).
             if case.route == "/receiving-visits/{id}" {
-                body["vehicleNumber"] = json!(format!("MH12 FIX {}", role.replace('_', "-").to_uppercase()));
+                body["vehicleNumber"] = json!(format!("MH12FX{:04}", ROLES.iter().position(|r| r == role).unwrap_or(0) + 1));
             }
             match case.route {
                 "/head-office/reviews" => body["packageId"] = json!(id),

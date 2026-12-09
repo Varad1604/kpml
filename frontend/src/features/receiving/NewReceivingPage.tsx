@@ -20,6 +20,7 @@ import { StepIndicator, StepPanel, SuccessPanel, SummaryList, WizardFooter } fro
 import { NumberPlate } from '../../components/truck/TruckCard';
 import type { DataManGateEntry, DataManPrefillData } from '../../domain/types';
 import { DM_BADGE, FromDataMan, QuickReasons, istInputFromIso } from '../dataman/DataManBits';
+import { PLATE_FORMAT_HINT, PLATE_FORMAT_OTHERS, isPlateFormatRefusal, plateFormatOverridable } from '../../domain/plate';
 
 interface FormValues {
   officialGateEntryRef: string;
@@ -105,6 +106,10 @@ export function NewReceivingPage() {
   // S7-1: a supervisor may allow a second open visit for the same plate, with a reason.
   const { user } = useAuth();
   const [plateOverride, setPlateOverride] = useState('');
+  // Round 10 R10-1: a supervisor may accept a vehicle number that is not in Indian format, with a reason.
+  const [plateFormatAsked, setPlateFormatAsked] = useState(false);
+  const [plateFormatReason, setPlateFormatReason] = useState('');
+  const [plateFormatError, setPlateFormatError] = useState<string | undefined>();
   const [supplierIsCode, setSupplierIsCode] = useState(false);
   const overrideKeys = (keys: (keyof FormValues)[]) => { setManual((m) => new Set([...m, ...keys])); setPickError(null); };
   // Optional values never wait: DataMan may never hold them (a challan arrives with the GRN,
@@ -228,6 +233,11 @@ export function NewReceivingPage() {
       if (plateOverride.trim().length < 10) { setServerError(serverError); setErrors({ vehicleNumber: 'Give the reason for a second entry (at least 10 characters).' }); return; }
       payload = { ...payload, duplicateOverrideReason: plateOverride.trim() };
     }
+    if (payload && plateFormatAsked && canOverrideOpenPlate(user) && plateFormatReason.trim()) {
+      if (plateFormatReason.trim().length < 10) { setPlateFormatError('Give the reason to accept this vehicle number (at least 10 characters).'); setStep(0); return; }
+      payload = { ...payload, plateFormatOverrideReason: plateFormatReason.trim() };
+    }
+    setPlateFormatError(undefined);
     setErrors(e);
     if (!payload) { const first = fieldOrder.find((k) => e[k]); if (first) setStep(stepOf(first)); return; }
     setSubmitting(true);
@@ -238,6 +248,7 @@ export function NewReceivingPage() {
     } catch (err) {
       const apiErr = toApiError(err);
       setServerError(apiErr);
+      if (plateFormatOverridable(apiErr)) setPlateFormatAsked(true);
       if (apiErr.code === 'VALIDATION_FAILED' || apiErr.code === 'DUPLICATE_CANDIDATE') {
         const mapped: Errors = {};
         for (const [k, msg] of Object.entries(apiErr.fields)) mapped[(k === 'grossWeight' ? 'gross' : k) as keyof FormValues] = msg;
@@ -311,7 +322,14 @@ export function NewReceivingPage() {
             <TextField label="Gate Entry No." required mono autoFocus={!dmLive} {...lockProps('officialGateEntryRef')} autoComplete="off" spellCheck={false} autoCapitalize="characters" placeholder="DEMO-GATE-0005"
               value={values.officialGateEntryRef} onChange={set('officialGateEntryRef')} error={errors.officialGateEntryRef} hint="Leading zeros too." />
             <TextField label="Vehicle No." required mono autoComplete="off" spellCheck={false} autoCapitalize="characters" placeholder="MH15-AB-1234"
-              value={values.vehicleNumber} onChange={set('vehicleNumber')} onBlur={blur('vehicleNumber')} error={errors.vehicleNumber} {...lockProps('vehicleNumber')} />
+              value={values.vehicleNumber} onChange={set('vehicleNumber')} onBlur={blur('vehicleNumber')} error={errors.vehicleNumber}
+              hint={picked && !manual.has('vehicleNumber') ? undefined : PLATE_FORMAT_HINT} {...lockProps('vehicleNumber')} />
+            {plateFormatAsked && canOverrideOpenPlate(user) && (
+              <TextAreaField label="Reason to accept this vehicle number (supervisor)" value={plateFormatReason} maxLength={300} rows={2}
+                onChange={(e) => { setPlateFormatReason(e.target.value); setPlateFormatError(undefined); }} error={plateFormatError}
+                hint="Only for a real plate in another format (army, temporary or foreign). At least 10 characters. Saved in the audit log." />
+            )}
+            {isPlateFormatRefusal(serverError) && !plateFormatOverridable(serverError) && <Note>{PLATE_FORMAT_OTHERS}</Note>}
             <TextField label="Arrival time" type="datetime-local" className="font-mono" value={values.arrivedAt} onChange={set('arrivedAt')} onBlur={blur('arrivedAt')} error={errors.arrivedAt} hint="Leave blank if not known." {...lockProps('arrivedAt')} />
             </>}
           </StepPanel>

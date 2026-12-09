@@ -13,6 +13,7 @@ import { DecimalUnitField, TextAreaField, TextField } from '../../components/ui/
 import { WriteError } from '../../components/ui/WriteError';
 import { UnsavedChangesGuard } from '../../components/ui/UnsavedChangesGuard';
 import { DM_BADGE, FromDataMan, QuickReasons, prefillOf } from '../dataman/DataManBits';
+import { PLATE_FORMAT_HINT, PLATE_FORMAT_OTHERS, isPlateFormatRefusal, plateFormatOverridable } from '../../domain/plate';
 
 /** Correct Gate-entered details with a reason; old values stay in history. */
 export function CorrectVisitPage() {
@@ -37,6 +38,9 @@ function Form({ v, onReload }: { v: ReceivingVisit; onReload: () => void }) {
   const [vals, setVals] = useState(initial);
   const [errs, setErrs] = useState<Record<string, string>>({});
   const [saved, setSaved] = useState(false);
+  // Round 10 R10-1: supervisor reason to accept a corrected plate that is not in Indian format.
+  const [plateFormatAsked, setPlateFormatAsked] = useState(false);
+  const [plateFormatReason, setPlateFormatReason] = useState('');
   const w = useWrite();
   const dirty = JSON.stringify(vals) !== JSON.stringify(initial);
   const set = (k: keyof Vals) => (e: { target: { value: string } }) => { setVals((x) => ({ ...x, [k]: e.target.value })); setErrs((x) => ({ ...x, [k]: '' })); };
@@ -61,14 +65,19 @@ function Form({ v, onReload }: { v: ReceivingVisit; onReload: () => void }) {
     const g = parseDecimalInput(vals.gross, { maxDecimals: 3, label: 'gross weight' });
     if (!g.ok) ex.gross = g.message;
     if (!vals.reason.trim()) ex.reason = 'Enter the reason for this correction.';
+    if (plateFormatAsked && plateFormatReason.trim() && plateFormatReason.trim().length < 10) ex.plateFormatOverrideReason = 'Give the reason to accept this vehicle number (at least 10 characters).';
     setErrs(ex);
     if (Object.keys(ex).length || !g.ok) return;
     const r = await w.run('correct', (k) => api.correctVisit(v.id, {
       vehicleNumber: vals.vehicleNumber.trim(), supplierDisplayName: vals.supplierDisplayName.trim(), materialDisplayName: vals.materialDisplayName.trim(),
       challanRef: vals.challanRef.trim(), poRef: vals.poRef.trim(), notes: vals.notes.trim(), grossWeight: { value: g.value, unit: 'kg' }, reason: vals.reason,
+      ...(plateFormatAsked && plateFormatReason.trim() ? { plateFormatOverrideReason: plateFormatReason.trim() } : {}),
     }, { idempotencyKey: k, expectedVersion: v.version }));
     if (r.ok) { setSaved(true); setTimeout(() => navigate(`/receiving/${v.id}`, { state: { notice: 'Gate details corrected. The earlier values are kept in the history.' } }), 0); }
-    else if (r.error?.code === 'VALIDATION_FAILED') setErrs({ ...r.error.fields, gross: r.error.fields.grossWeight ?? '' });
+    else if (r.error?.code === 'VALIDATION_FAILED') {
+      setErrs({ ...r.error.fields, gross: r.error.fields.grossWeight ?? '' });
+      if (plateFormatOverridable(r.error)) setPlateFormatAsked(true);
+    }
   }
 
   const dmRo = prefillOf(v) ? { readOnly: true, badge: DM_BADGE } : {};
@@ -102,7 +111,14 @@ function Form({ v, onReload }: { v: ReceivingVisit; onReload: () => void }) {
         )}
         {/* Live with DataMan: the values come from DataMan only (one tap above), never typed. */}
         <FieldSet legend="Gate entry">
-            <TextField label="Vehicle No." required mono value={vals.vehicleNumber} onChange={set('vehicleNumber')} error={errs.vehicleNumber || undefined} maxLength={30} {...dmRo} />
+            <TextField label="Vehicle No." required mono value={vals.vehicleNumber} onChange={set('vehicleNumber')} error={errs.vehicleNumber || undefined} maxLength={30}
+              hint={PLATE_FORMAT_HINT} {...dmRo} />
+            {plateFormatAsked && (
+              <div className="sm:col-span-2"><TextAreaField label="Reason to accept this vehicle number (supervisor)" rows={2} maxLength={300} value={plateFormatReason}
+                onChange={(e) => { setPlateFormatReason(e.target.value); setErrs((x) => ({ ...x, plateFormatOverrideReason: '' })); }} error={errs.plateFormatOverrideReason || undefined}
+                hint="Only for a real plate in another format (army, temporary or foreign). At least 10 characters. Saved in the audit log." /></div>
+            )}
+            {isPlateFormatRefusal(w.error) && !plateFormatOverridable(w.error) && <div className="sm:col-span-2"><Note>{PLATE_FORMAT_OTHERS}</Note></div>}
             <TextField label="Supplier" required list={`${listId}-s`} value={vals.supplierDisplayName} onChange={set('supplierDisplayName')} error={errs.supplierDisplayName || undefined} autoComplete="off" {...dmRo} />
             <TextField label="Material" required list={`${listId}-m`} value={vals.materialDisplayName} onChange={set('materialDisplayName')} error={errs.materialDisplayName || undefined} autoComplete="off" {...dmRo} />
             <DecimalUnitField label="Gross Wt (kg)" required unit="kg" value={vals.gross} onChange={set('gross')} error={errs.gross || undefined} {...dmRo} />

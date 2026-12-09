@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 pub mod normalise;
-pub use normalise::{financial_year, financial_year_label, grn_key, plate_key};
+pub use normalise::{financial_year, financial_year_label, grn_key, indian_plate_format, plate_key, PlateFormat, INDIAN_STATE_CODES, PLATE_FORMAT_EXAMPLE};
 
 // ============================================================================
 // TIME TYPES (ADR-027)

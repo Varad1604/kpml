@@ -189,6 +189,8 @@ export interface CreateReceivingVisitInput {
   vehicleOverrideReason?: string;
   /** S7-1: supervisor reason (10-300 characters) to allow a second open visit for the same plate. */
   duplicateOverrideReason?: string;
+  /** Round 10 R10-1: supervisor reason (10-300 characters) to accept a plate that is not in Indian format. */
+  plateFormatOverrideReason?: string;
 }
 
 export interface VisitListQuery {
@@ -334,6 +336,8 @@ export interface CorrectVisitInput {
   notes?: string;
   grossWeight: Quantity;
   reason: string;
+  /** Round 10 R10-1: supervisor reason (10-300 characters) to accept a plate that is not in Indian format. */
+  plateFormatOverrideReason?: string;
 }
 
 /* ---------------- QC decision (D-03: recorded by the QC Operator) ---------------- */

@@ -158,6 +158,45 @@ pub fn plate_key(raw: &str) -> String {
     out
 }
 
+/// Round 10 R10-1: state and union-territory codes accepted as the first two letters of a
+/// standard Indian plate: the KPMPL list (current codes plus DD/DN before the 2020 merger and
+/// OR before OD) and the alternative codes CG/CT (Chhattisgarh) and TS/TG (Telangana).
+pub const INDIAN_STATE_CODES: [&str; 40] = [
+    "AN", "AP", "AR", "AS", "BR", "CG", "CH", "CT", "DD", "DL", "DN", "GA", "GJ", "HP", "HR", "JH", "JK",
+    "KA", "KL", "LA", "LD", "MH", "ML", "MN", "MP", "MZ", "NL", "OD", "OR", "PB", "PY", "RJ", "SK", "TG",
+    "TN", "TR", "TS", "UK", "UP", "WB",
+];
+
+/// R10-1: an example shown in every "wrong format" message.
+pub const PLATE_FORMAT_EXAMPLE: &str = "MH20AB1234 (or BH series 22BH1234AB)";
+
+/// R10-1: which Indian format a vehicle number has, if any.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlateFormat {
+    /// `SS DD L[L[L]] NNNN`: state code, two-digit RTO, one to three letters, four digits.
+    Standard,
+    /// `YY BH NNNN L[L]`: Bharat series.
+    Bharat,
+}
+
+/// R10-1: check a vehicle number against the Indian formats. The check runs on the S7-1
+/// comparison key (`plate_key`), so separators and case do not matter and `O`/`I` typed in a
+/// numeric position count as `0`/`1` exactly as they do for the duplicate check
+/// (MH2OQA3657 is MH20QA3657). Anything else is `None`.
+pub fn indian_plate_format(raw: &str) -> Option<PlateFormat> {
+    let key = plate_key(raw);
+    let k = key.as_bytes();
+    let digits = |s: &[u8]| s.iter().all(u8::is_ascii_digit);
+    if (9..=10).contains(&k.len()) && digits(&k[..2]) && &k[2..4] == b"BH" && digits(&k[4..8]) && letters(&k[8..]) {
+        return Some(PlateFormat::Bharat);
+    }
+    if !(9..=11).contains(&k.len()) || !INDIAN_STATE_CODES.contains(&&key[..2]) || !digits(&k[2..4]) {
+        return None;
+    }
+    let (series, number) = k[4..].split_at(k.len() - 8);
+    (!series.is_empty() && letters(series) && digits(number)).then_some(PlateFormat::Standard)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -242,5 +281,26 @@ mod tests {
         assert_eq!(plate_key("12345"), "12345");
         assert_eq!(plate_key(""), "");
         assert_eq!(plate_key(" - . / "), "");
+    }
+    #[test]
+    fn r10_1_indian_plate_formats() {
+        for ok in ["MH20AB1234", "mh 20 ab 1234", "MH-20-A-1234", "MH20ABC1234", "MH2OQA3657", "KA05MN0009", "DL01C1234",
+            "TG09AB1234", "CT04AB1234", "OD02AB1234"] {
+            assert_eq!(indian_plate_format(ok), Some(PlateFormat::Standard), "{ok:?}");
+        }
+        for ok in ["22BH1234AB", "22 BH 1234 A", "2I-BH-I234-AA"] {
+            assert_eq!(indian_plate_format(ok), Some(PlateFormat::Bharat), "{ok:?}");
+        }
+        // The tester's Round 10 examples and other malformed numbers.
+        for bad in ["ABC", "1234", "MH2OQA3657X", "MH 20 QA 36571", "MH20QA36571", "MH201234", "MH2AB1234", "MH200AB1234",
+            "MH20ABCD1234", "MH20AB123", "XX20AB1234", "ZZ20AB1234", "MH20", "22BH1234", "22BH12345A", "22BH1234ABC",
+            "QA-R64-MATERIAL-TRUCK", "MH12 GATE", "", "  "] {
+            assert_eq!(indian_plate_format(bad), None, "{bad:?}");
+        }
+        assert_eq!(INDIAN_STATE_CODES.len(), 40);
+        let mut sorted = INDIAN_STATE_CODES.to_vec();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(sorted.len(), INDIAN_STATE_CODES.len());
     }
 }

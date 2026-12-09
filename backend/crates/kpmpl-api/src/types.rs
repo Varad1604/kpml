@@ -162,6 +162,10 @@ pub struct CreateReceivingVisitInput {
     /// S7-1: a supervisor may record a second open visit for the same plate, with a reason (10-300 chars).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duplicate_override_reason: Option<String>,
+    /// Round 10 R10-1: a supervisor may accept a typed vehicle number that is not in an Indian
+    /// format, with a reason (10-300 chars).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plate_format_override_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -181,6 +185,9 @@ pub struct CorrectVisitInput {
     /// S7-1: see CreateReceivingVisitInput::duplicate_override_reason.
     #[serde(default)]
     pub duplicate_override_reason: Option<String>,
+    /// Round 10 R10-1: see CreateReceivingVisitInput::plate_format_override_reason.
+    #[serde(default)]
+    pub plate_format_override_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

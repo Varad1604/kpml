@@ -495,3 +495,6 @@ mod r10_grn_test;
 #[cfg(test)]
 #[path = "r10_handwritten_grn_test.rs"]
 mod r10_handwritten_grn_test;
+#[cfg(test)]
+#[path = "r10_plate_test.rs"]
+mod r10_plate_test;
