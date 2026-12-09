@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { NewReceivingPage } from './NewReceivingPage';
 
@@ -10,7 +10,7 @@ vi.mock('../../api', () => ({ api: {
   getReferenceData: async () => ({ suppliers, materials: ['QA-R63-Kraft'] }),
   createVisit: async (values: object) => ({ ...values, id: 'QA-R63-visit', createdAt: new Date().toISOString() }),
 } }));
-afterEach(cleanup);
+afterEach(() => { cleanup(); vi.useRealTimers(); });
 
 async function openLoadStep() {
   window.scrollTo = vi.fn();
@@ -85,4 +85,58 @@ it('hides DataMan entries that already have a visit, even when gate confirmation
   } finally {
     delete api.listDataManGateEntries;
   }
+});
+
+it('times out a stuck DataMan prefill and offers manual entry without an unload prompt', async () => {
+  const { api } = await import('../../api');
+  const entry = { docId: 'QA-R64-timeout', gateNo: 'QA-R64-timeout', vehicle: '', partyCode: 'P1', arrivedAt: null, exited: false, visitId: null, gateConfirmed: false };
+  Object.assign(api, {
+    listDataManGateEntries: async () => [entry],
+    getGatePrefill: () => new Promise(() => {}),
+  });
+  vi.useFakeTimers();
+  render(<RouterProvider router={createMemoryRouter([{ path: '/', element: <NewReceivingPage /> }])} />);
+  await act(async () => { await Promise.resolve(); });
+  fireEvent.click(screen.getByRole('button', { name: /QA-R64-timeout/ }));
+
+  const beforeUnload = new Event('beforeunload', { cancelable: true });
+  window.dispatchEvent(beforeUnload);
+  expect(beforeUnload.defaultPrevented).toBe(false);
+  await act(async () => { await vi.advanceTimersByTimeAsync(12_000); });
+
+  expect(screen.getByText(/DataMan did not respond within 12 seconds/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Continue with manual entry' }));
+  const gateEntry = screen.getByLabelText(/Gate Entry No/);
+  expect((gateEntry as HTMLInputElement).value).toBe(entry.docId);
+  fireEvent.change(gateEntry, { target: { value: 'QA-R64-manual' } });
+  expect((gateEntry as HTMLInputElement).value).toBe('QA-R64-manual');
+});
+
+it('retries a timed-out DataMan prefill', async () => {
+  const { api } = await import('../../api');
+  const entry = { docId: 'QA-R64-retry', gateNo: 'QA-R64-retry', vehicle: '', partyCode: 'P1', arrivedAt: null, exited: false, visitId: null, gateConfirmed: false };
+  let attempts = 0;
+  Object.assign(api, {
+    listDataManGateEntries: async () => [entry],
+    getGatePrefill: () => {
+      attempts += 1;
+      if (attempts === 1) return new Promise(() => {});
+      return Promise.resolve({
+        entry: { ...entry, vehicle: 'MH20AB1234', supplier: 'QA supplier', remark: null, exitedAt: null },
+        material: 'WASTE KRAFT', purchaseOrder: null, weighment: null, weighmentCount: 0,
+        challan: null, challanCount: 0, grn: null, grnDate: null, grnImpurity: null,
+        grnImpurityUnit: null, labRecords: [],
+      });
+    },
+  });
+  vi.useFakeTimers();
+  render(<RouterProvider router={createMemoryRouter([{ path: '/', element: <NewReceivingPage /> }])} />);
+  await act(async () => { await Promise.resolve(); });
+  fireEvent.click(screen.getByRole('button', { name: /QA-R64-retry/ }));
+  await act(async () => { await vi.advanceTimersByTimeAsync(12_000); });
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+  await act(async () => { await Promise.resolve(); });
+
+  expect(attempts).toBe(2);
+  expect(screen.getByDisplayValue('MH20AB1234')).toBeTruthy();
 });

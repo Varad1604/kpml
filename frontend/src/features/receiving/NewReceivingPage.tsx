@@ -70,6 +70,7 @@ function validate(v: FormValues): { errors: Errors; payload?: CreateReceivingVis
 const fieldOrder: (keyof FormValues)[] = ['officialGateEntryRef', 'arrivedAt', 'vehicleNumber', 'supplierDisplayName', 'materialDisplayName', 'challanRef', 'poRef', 'gross', 'notes'];
 
 const STEPS = ['Truck', 'Load', 'Weight', 'Check and confirm'];
+const GATE_PREFILL_TIMEOUT_MS = 12_000;
 const stepFields: (keyof FormValues)[][] = [
   ['officialGateEntryRef', 'vehicleNumber', 'arrivedAt'],
   ['supplierDisplayName', 'materialDisplayName', 'challanRef', 'poRef'],
@@ -94,6 +95,8 @@ export function NewReceivingPage() {
   const [locked, setLocked] = useState<Partial<Record<keyof FormValues, boolean>>>({});
   const [picking, setPicking] = useState<string | null>(null);
   const [pickError, setPickError] = useState<string | null>(null);
+  const [failedEntry, setFailedEntry] = useState<DataManGateEntry | null>(null);
+  const [manualEntry, setManualEntry] = useState(false);
   const dmLive = dmList.state.status === 'success' && dmList.state.data !== null;
   // Once a truck is picked from DataMan every field is read-only. A value DataMan does not
   // have yet shows "Waiting for DataMan" and the screen re-reads DataMan on its own.
@@ -126,9 +129,27 @@ export function NewReceivingPage() {
 
   async function pick(entry: DataManGateEntry, silent = false) {
     if (!api.getGatePrefill) return;
-    if (!silent) { setPicking(entry.docId); setPickError(null); }
+    let timeout: number | undefined;
+    if (!silent) {
+      setPicking(entry.docId);
+      setPickError(null);
+      setFailedEntry(null);
+      setManualEntry(false);
+      setValues(empty);
+      setLocked({});
+      setManual(new Set());
+      setManualReason('');
+    }
     try {
-      const d: DataManPrefillData = await api.getGatePrefill(entry.docId);
+      const d: DataManPrefillData = await Promise.race([
+        api.getGatePrefill(entry.docId),
+        new Promise<never>((_, reject) => {
+          timeout = window.setTimeout(
+            () => reject(new Error('DataMan did not respond within 12 seconds.')),
+            GATE_PREFILL_TIMEOUT_MS,
+          );
+        }),
+      ]);
       const next: FormValues = {
         officialGateEntryRef: d.entry.docId,
         arrivedAt: istInputFromIso(d.entry.arrivedAt),
@@ -152,11 +173,28 @@ export function NewReceivingPage() {
         return merged;
       });
       setLocked(lock); setErrors({});
+      if (!silent) setFailedEntry(null);
     } catch (err) {
-      if (!silent) setPickError(describeError(toApiError(err)).body);
+      if (!silent) {
+        setFailedEntry(entry);
+        setPickError(err instanceof Error && err.message === 'DataMan did not respond within 12 seconds.'
+          ? err.message
+          : describeError(toApiError(err)).body);
+      }
     } finally {
+      if (timeout !== undefined) window.clearTimeout(timeout);
       setPicking(null);
     }
+  }
+
+  function continueWithManualEntry() {
+    if (!failedEntry) return;
+    setValues({ ...empty, officialGateEntryRef: failedEntry.docId });
+    setLocked({});
+    setManual(new Set());
+    setManualReason('');
+    setManualEntry(true);
+    setPickError(null);
   }
 
   // Re-read DataMan every 15 s while the weighbridge slip / item is not in DataMan yet.
@@ -174,7 +212,7 @@ export function NewReceivingPage() {
       .filter(([, value, names]) => value && !names.some(name => normalizeMaster(name) === normalizeMaster(value)))
     : [];
 
-  const dirty = useMemo(() => !saved && JSON.stringify(values) !== JSON.stringify(empty), [values, saved]);
+  const dirty = useMemo(() => !saved && !picking && JSON.stringify(values) !== JSON.stringify(empty), [values, saved, picking]);
   useEffect(() => {
     const h = (e: BeforeUnloadEvent) => { if (dirty) e.preventDefault(); };
     window.addEventListener('beforeunload', h);
@@ -303,7 +341,14 @@ export function NewReceivingPage() {
         {step === 0 && (
           <StepPanel title="Which truck?" hint={dmLive ? 'Tap the truck from the DataMan gate register.' : 'Copy the Gate Entry No. exactly as DataMan shows it.'}>
             {dmLive && <DataManPicker entries={dmList.state.data ?? []} selected={values.officialGateEntryRef} picking={picking} onPick={pick} />}
-            {pickError && <Alert tone="danger">{pickError}</Alert>}
+            {pickError && <Alert tone="danger">
+              <p>{pickError}</p>
+              <div className="mt-2 flex flex-wrap gap-2">
+                <Button size="sm" variant="secondary" disabled={!!picking} onClick={() => failedEntry && void pick(failedEntry)}>Retry</Button>
+                <Button size="sm" variant="ghost" onClick={continueWithManualEntry}>Continue with manual entry</Button>
+              </div>
+            </Alert>}
+            {manualEntry && <Note>Enter the gate details manually. The server will still verify the gate entry.</Note>}
             {/* The vehicle number is required: while DataMan has none, the screen waits, re-reads
                 DataMan, and still offers the manual override (a gate entry saved without one). */}
             {picked && !values.vehicleNumber && !manual.has('vehicleNumber') && (
@@ -318,7 +363,7 @@ export function NewReceivingPage() {
               </button>
             )}
             {manual.has('vehicleNumber') && <ManualReason value={manualReason} onChange={setManualReason} error={errors.notes} />}
-            {(!dmLive || locked.officialGateEntryRef) && <>
+            {(!dmLive || locked.officialGateEntryRef || manualEntry) && <>
             <TextField label="Gate Entry No." required mono autoFocus={!dmLive} {...lockProps('officialGateEntryRef')} autoComplete="off" spellCheck={false} autoCapitalize="characters" placeholder="DEMO-GATE-0005"
               value={values.officialGateEntryRef} onChange={set('officialGateEntryRef')} error={errors.officialGateEntryRef} hint="Leading zeros too." />
             <TextField label="Vehicle No." required mono autoComplete="off" spellCheck={false} autoCapitalize="characters" placeholder="MH15-AB-1234"
