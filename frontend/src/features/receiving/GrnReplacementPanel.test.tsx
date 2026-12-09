@@ -46,18 +46,20 @@ it('lets another Document Authority approve, sending the version and decision', 
   render(<GrnReplacementPanel v={pending('u-gate')} onDecided={onDecided} />);
   expect(screen.getByText('Official GRN waiting for approval')).toBeTruthy();
   expect(screen.getByText(/Official GRN made in DataMan/)).toBeTruthy();
+  expect((screen.getByRole('button', { name: 'Approve official GRN' }) as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.change(screen.getByLabelText(/^Decision reason/), { target: { value: 'Checked against the original slip.' } });
   fireEvent.click(screen.getByRole('button', { name: 'Approve official GRN' }));
   await waitFor(() => expect(onDecided).toHaveBeenCalledWith(approved));
-  expect(api.decideGrnReplacement).toHaveBeenCalledWith('v1', { decision: 'approve' }, expect.objectContaining({ expectedVersion: 7 }));
+  expect(api.decideGrnReplacement).toHaveBeenCalledWith('v1', { decision: 'approve', note: 'Checked against the original slip.' }, expect.objectContaining({ expectedVersion: 7 }));
 });
 
 it('lets the approver reject with a note', async () => {
   auth.current = { ...user(['ho']), id: 'u-ho' };
   api.decideGrnReplacement.mockResolvedValue(paper());
   render(<GrnReplacementPanel v={pending('u-gate')} onDecided={vi.fn()} />);
-  fireEvent.change(screen.getByLabelText(/Note/), { target: { value: 'Wrong challan' } });
+  fireEvent.change(screen.getByLabelText(/^Decision reason/), { target: { value: 'Wrong challan on source slip.' } });
   fireEvent.click(screen.getByRole('button', { name: 'Reject' }));
-  await waitFor(() => expect(api.decideGrnReplacement).toHaveBeenCalledWith('v1', { decision: 'reject', note: 'Wrong challan' }, expect.anything()));
+  await waitFor(() => expect(api.decideGrnReplacement).toHaveBeenCalledWith('v1', { decision: 'reject', note: 'Wrong challan on source slip.' }, expect.anything()));
 });
 
 it('does not offer approval to the person who asked, or to the Gate', () => {

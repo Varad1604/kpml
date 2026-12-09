@@ -6,7 +6,7 @@ import { useWrite } from '../../hooks/useWrite';
 import type { ReceivingVisit } from '../../domain/types';
 import { formatDateTime } from '../../lib/format';
 import { Button } from '../../components/ui/Button';
-import { TextField } from '../../components/ui/Field';
+import { TextAreaField } from '../../components/ui/Field';
 import { Alert } from '../../components/ui/States';
 import { WriteError } from '../../components/ui/WriteError';
 
@@ -25,12 +25,13 @@ export function GrnReplacementPanel({ v, onDecided, onReload, className }: {
   if (!pending) return null;
   const approver = can(user, 'erp.plant_head_approval');
   const ownRequest = !!user && user.id === pending.requestedById;
+  const reason = note.trim();
+  const validReason = reason.length >= 10 && reason.length <= 300;
 
   async function decide(decision: 'approve' | 'reject') {
-    const trimmed = note.trim();
     const res = await w.run(`grn-${decision}`, (key) => api.decideGrnReplacement(v.id,
-      { decision, ...(trimmed ? { note: trimmed } : {}) }, { idempotencyKey: key, expectedVersion: v.version }),
-      { decision, note: trimmed, version: v.version });
+      { decision, note: reason }, { idempotencyKey: key, expectedVersion: v.version }),
+      { decision, note: reason, version: v.version });
     if (res.ok) { setNote(''); onDecided(res.data); }
   }
 
@@ -47,10 +48,11 @@ export function GrnReplacementPanel({ v, onDecided, onReload, className }: {
       {approver && !ownRequest && (
         <div className="mt-3 flex flex-col gap-3">
           <WriteError error={w.error} onReload={onReload} />
-          <TextField label="Note (optional)" maxLength={300} value={note} onChange={(event) => setNote(event.target.value)} />
+          <TextAreaField label="Decision reason" required rows={2} maxLength={300} value={note}
+            onChange={(event) => setNote(event.target.value)} hint="Required, 10–300 characters. Saved with the decision." />
           <div className="flex flex-wrap gap-2">
-            <Button size="sm" onClick={() => void decide('approve')} loading={w.busy === 'grn-approve'} disabled={!!w.busy}>Approve official GRN</Button>
-            <Button size="sm" variant="secondary" onClick={() => void decide('reject')} loading={w.busy === 'grn-reject'} disabled={!!w.busy}>Reject</Button>
+            <Button size="sm" onClick={() => void decide('approve')} loading={w.busy === 'grn-approve'} disabled={!!w.busy || !validReason}>Approve official GRN</Button>
+            <Button size="sm" variant="secondary" onClick={() => void decide('reject')} loading={w.busy === 'grn-reject'} disabled={!!w.busy || !validReason}>Reject</Button>
           </div>
         </div>
       )}

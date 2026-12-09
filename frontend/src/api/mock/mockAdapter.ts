@@ -348,6 +348,12 @@ export const mockAdapter: ReceivingApi = {
     const pageSize = q.pageSize ?? 50;
     return { data: clone(rows.slice((page - 1) * pageSize, page * pageSize)), page, pageSize, total: rows.length };
   },
+  async listGrnReplacementApprovals() {
+    await delay();
+    requireCap('erp.plant_head_approval');
+    const db = load();
+    return clone(db.visits.filter((visit) => !!visit.pendingGrnReplacement));
+  },
 
   async getVisitCounts(days = 7): Promise<VisitCounts> {
     await delay();
@@ -638,6 +644,10 @@ export const mockAdapter: ReceivingApi = {
 
   async decideGrnReplacement(id, input, opts) {
     const user = requireCap('erp.plant_head_approval');
+    const reason = input.note.trim();
+    if (reason.length < 10 || reason.length > 300) {
+      fail({ note: 'Enter a decision reason of 10 to 300 characters.' });
+    }
     await writeGate();
     const db = load();
     const prior = idem<ReceivingVisit>(db, opts.idempotencyKey);

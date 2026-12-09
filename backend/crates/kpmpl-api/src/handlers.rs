@@ -880,6 +880,9 @@ pub async fn list_visits(
         .filter(|(key, status)| key == "qcStatus" && !status.is_empty())
         .map(|(_, status)| status)
         .collect();
+    let qc_waiting_view = statuses.len() == 2
+        && statuses.iter().any(|status| status == "pending")
+        && statuses.iter().any(|status| status == "in_progress");
     if let Err(message) = check_visit_list_query(&q, &statuses) {
         return bad_query(message);
     }
@@ -908,6 +911,12 @@ pub async fn list_visits(
         let placeholders: Vec<String> = statuses.iter().map(|_| { let p = param_idx; param_idx += 1; format!("${}", p) }).collect();
         conditions.push(format!("qc_status IN ({})", placeholders.join(",")));
         params.extend(statuses);
+        if qc_waiting_view {
+            conditions.push(format!("NOT (created_by = 'erp_automation' AND qc_status = 'pending'
+                AND exit_status = 'on_premises'
+                AND COALESCE(arrived_at, created_at) < NOW() - INTERVAL '{WORKLIST_DAYS} days')
+                AND NOT (created_by = 'erp_automation' AND qc_status = 'pending' AND exit_status = 'exited')"));
+        }
     }
     if let Some(exit_status) = &q.exit_status {
         conditions.push(format!("exit_status = ${}", param_idx));
@@ -916,7 +925,7 @@ pub async fn list_visits(
     }
     if let Some(grn_status) = &q.grn_status {
         if grn_status == "official_pending" {
-            conditions.push("grn_status IN ('not_recorded','handwritten_recorded')".to_owned());
+            conditions.push(format!("({GRN_PENDING_PREDICATE})"));
         } else {
             conditions.push(format!("grn_status = ${}", param_idx));
             params.push(grn_status.clone());
@@ -1241,6 +1250,13 @@ pub async fn create_visit(
     }
 
     let mut input = input;
+    let supplier_override_reason = match input.supplier_override_reason.as_deref().map(str::trim).filter(|reason| !reason.is_empty()) {
+        None => None,
+        Some(reason) => match clean_text(reason, 10, 300, false) {
+            Ok(reason) => Some(reason),
+            Err(message) => return err(accounting_field_error("supplierOverrideReason", &message)),
+        },
+    };
     if !valid_gate_text(&input.official_gate_entry_ref, 120)
         || input.official_gate_entry_ref != input.official_gate_entry_ref.trim()
     {
@@ -1280,9 +1296,11 @@ pub async fn create_visit(
     let checked_from_dataman = checked.is_some();
     // R10-1: true when the plate saved is the one typed at the gate (U11 override of DataMan's).
     let mut typed_over_dataman = false;
+    let mut dataman_supplier_original = None;
     {
         if let Some(dm) = checked {
             let text = |v: &serde_json::Value| v.as_str().map(str::trim).filter(|x| !x.is_empty()).map(str::to_string);
+            dataman_supplier_original = text(&dm["entry"]["supplier"]).or_else(|| text(&dm["entry"]["partyCode"]));
             // U11: a typed plate with a valid override reason wins over DataMan's.
             let plate_override = match input.vehicle_override_reason.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
                 None => false,
@@ -1296,7 +1314,9 @@ pub async fn create_visit(
             if !plate_override {
                 if let Some(v) = text(&dm["entry"]["vehicle"]) { input.vehicle_number = v; }
             }
-            if let Some(v) = text(&dm["entry"]["supplier"]) { input.supplier_display_name = v; }
+            if supplier_override_reason.is_none() {
+                if let Some(v) = dataman_supplier_original.clone() { input.supplier_display_name = v; }
+            }
             if let Some(v) = text(&dm["material"]) { input.material_display_name = v; }
             if let Some(v) = text(&dm["challan"]["challan"]) { input.challan_ref = Some(v); }
             if let Some(v) = text(&dm["purchaseOrder"]) { input.po_ref = Some(v); }
@@ -1321,6 +1341,9 @@ pub async fn create_visit(
         }
     }
     let from_dataman = checked_from_dataman;
+    if supplier_override_reason.is_some() && !from_dataman {
+        return err(accounting_field_error("supplierOverrideReason", "A supplier override reason is only valid for a DataMan gate entry."));
+    }
     // V-4: notes up to 1,000 characters, no hidden characters.
     if let Some(notes) = input.notes.as_deref() {
         if notes.trim().is_empty() {
@@ -1346,6 +1369,17 @@ pub async fn create_visit(
                     422,
                 ).with_fields(HashMap::from([(field.to_string(), format!("Unknown {label}. Pick one from the list."))]))),
                 Err(e) => return err(e),
+            }
+        }
+        if supplier_override_reason.is_some() {
+            match known_master_value(&state.pool, "supplier", &input.supplier_display_name).await {
+                Ok(true) => {}
+                Ok(false) => return err(ApiError::new(
+                    "UNKNOWN_MASTER",
+                    "Pick the supplier from the approved list.",
+                    422,
+                ).with_fields(HashMap::from([("supplierDisplayName".to_string(), "Pick the supplier from the approved list.".to_string())]))),
+                Err(error) => return err(error),
             }
         }
         // V-4: a manual entry needs a reason (why it is not in DataMan).
@@ -1412,10 +1446,15 @@ pub async fn create_visit(
     };
 
     if from_dataman {
-        let discovery = sqlx::query("INSERT INTO master_items(kind,value,source)
-            VALUES ('supplier',$1,'dataman'),('material',$2,'dataman') ON CONFLICT DO NOTHING")
-            .bind(input.supplier_display_name.trim()).bind(input.material_display_name.trim())
-            .execute(&mut *tx).await;
+        let discovery = if supplier_override_reason.is_some() {
+            sqlx::query("INSERT INTO master_items(kind,value,source) VALUES ('material',$1,'dataman') ON CONFLICT DO NOTHING")
+                .bind(input.material_display_name.trim()).execute(&mut *tx).await
+        } else {
+            sqlx::query("INSERT INTO master_items(kind,value,source)
+                VALUES ('supplier',$1,'dataman'),('material',$2,'dataman') ON CONFLICT DO NOTHING")
+                .bind(input.supplier_display_name.trim()).bind(input.material_display_name.trim())
+                .execute(&mut *tx).await
+        };
         if discovery.is_err() { return err(accounting_database_error()); }
     }
 
@@ -1467,6 +1506,18 @@ pub async fn create_visit(
     if let Some(reason) = &plate_format_override {
         if let Err(error) = record_plate_format_override(&mut tx, &user, &headers, id, None, vehicle, reason).await {
             return err(error);
+        }
+    }
+    if let Some(reason) = &supplier_override_reason {
+        let detail = format!(
+            "DataMan supplier {} corrected to {}. Reason: {}",
+            dataman_supplier_original.as_deref().unwrap_or("not provided"),
+            input.supplier_display_name.trim(),
+            reason,
+        );
+        if let Err(error) = add_timeline_event_tx(&mut tx, Some(&id), None, &user.display_name, "supplier_overridden", Some(&detail), "app").await {
+            tracing::error!(%error, "Supplier override timeline could not be recorded");
+            return err(accounting_database_error());
         }
     }
     let Some(visit) = row_to_visit(&row) else { return err(accounting_database_error()) };
@@ -2118,6 +2169,20 @@ pub async fn get_reference_data(
 // WORK LISTS — trucks of the last few days, not all of DataMan's history
 // ============================================================================
 
+const QC_WAITING_PREDICATE: &str = "qc_status IN ('pending', 'in_progress')";
+const TARE_PENDING_PREDICATE: &str =
+    "exit_status = 'on_premises' AND NULLIF(BTRIM(tare_weight_value), '') IS NULL";
+const EXIT_READY_PREDICATE: &str = "exit_status = 'on_premises'
+    AND NULLIF(BTRIM(tare_weight_value), '') IS NOT NULL
+    AND (qc_status = 'rejected' OR (qc_status IN ('accepted', 'accepted_with_deduction')
+      AND (handwritten_grn_ref IS NOT NULL
+        OR (grn_status = 'reference_recorded' AND NULLIF(BTRIM(official_grn_ref), '') IS NOT NULL))))";
+const GRN_PENDING_PREDICATE: &str = "qc_status IN ('accepted', 'accepted_with_deduction')
+    AND (grn_status IN ('not_recorded', 'handwritten_recorded')
+      OR (grn_status = 'reference_recorded' AND NULLIF(BTRIM(official_grn_ref), '') IS NULL))
+    AND (exit_status = 'exited' OR NULLIF(BTRIM(tare_weight_value), '') IS NOT NULL)";
+const WORKLIST_DAYS: i64 = 7;
+
 /// GET /receiving-visits/counts?days=7 — the Gate work lists as numbers, for the Home cards.
 /// Counted over trucks that arrived in the last `days` days only: the sync engine holds years
 /// of DataMan gate entries that never got a gate-out entry, and as "work" they added up to
@@ -2147,13 +2212,9 @@ pub async fn visit_counts(
     let counts = sqlx::query(&format!(
         "SELECT
             COUNT(*) FILTER (WHERE COALESCE(arrived_at, created_at) >= $1) AS \"today\",
-            COUNT(*) FILTER (WHERE exit_status = 'on_premises' AND NULLIF(BTRIM(tare_weight_value), '') IS NULL) AS needs_tare,
-            COUNT(*) FILTER (WHERE exit_status = 'on_premises' AND NULLIF(BTRIM(tare_weight_value), '') IS NOT NULL
-                               AND (qc_status = 'rejected' OR (qc_status IN ('accepted', 'accepted_with_deduction')
-                                 AND (handwritten_grn_ref IS NOT NULL OR (grn_status = 'reference_recorded' AND NULLIF(BTRIM(official_grn_ref), '') IS NOT NULL))))) AS ready_exit,
-            COUNT(*) FILTER (WHERE qc_status IN ('accepted', 'accepted_with_deduction')
-                               AND (grn_status = 'not_recorded' OR NULLIF(BTRIM(official_grn_ref), '') IS NULL)
-                               AND (exit_status = 'exited' OR NULLIF(BTRIM(tare_weight_value), '') IS NOT NULL)) AS grn_pending,
+            COUNT(*) FILTER (WHERE {TARE_PENDING_PREDICATE}) AS needs_tare,
+            COUNT(*) FILTER (WHERE {EXIT_READY_PREDICATE}) AS ready_exit,
+            COUNT(*) FILTER (WHERE {GRN_PENDING_PREDICATE}) AS grn_pending,
             COUNT(*) FILTER (WHERE exit_status = 'on_premises') AS on_premises,
             COUNT(*) FILTER (WHERE exit_status = 'exited' AND (qc_status = 'rejected'
                                OR (grn_status = 'reference_recorded' AND NULLIF(BTRIM(official_grn_ref), '') IS NOT NULL))) AS done
@@ -2661,6 +2722,36 @@ pub async fn record_grn(
     replay_idempotent_response(status, &body)
 }
 
+/// GET /grn-replacement-approvals — pending GRN replacement requests for existing approvers.
+pub async fn list_grn_replacement_approvals(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Response {
+    let user = match require_user(State(state.clone()), headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(error) = authorize(&user, "erp.plant_head_approval") {
+        return err(error);
+    }
+    let rows = match sqlx::query("SELECT * FROM receiving_visits
+        WHERE grn_replacement_ref IS NOT NULL
+        ORDER BY grn_replacement_requested_at ASC, id ASC")
+        .fetch_all(&state.pool)
+        .await
+    {
+        Ok(rows) => rows,
+        Err(error) => {
+            tracing::error!(%error, "GRN replacement approval queue could not be read");
+            return err(accounting_database_error());
+        }
+    };
+    let Some(visits) = rows.iter().map(row_to_visit).collect::<Option<Vec<_>>>() else {
+        return err(accounting_database_error());
+    };
+    ok(visits)
+}
+
 /// POST /receiving-visits/{id}/grn-replacement-decisions
 ///
 /// Round 10 R9-1 (e): approve or reject an official GRN waiting to replace a handwritten GRN.
@@ -2695,9 +2786,9 @@ pub async fn decide_grn_replacement(
         "reject" => false,
         _ => return err(accounting_field_error("decision", "Choose approve or reject.")),
     };
-    let note = match input.note.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
-        None => None,
-        Some(note) => match clean_text(note, 1, 300, false) {
+    let note = match input.note.as_deref() {
+        None => return err(accounting_field_error("note", "Enter a decision reason of 10 to 300 characters.")),
+        Some(note) => match clean_text(note, 10, 300, false) {
             Ok(note) => Some(note),
             Err(message) => return err(accounting_field_error("note", &message)),
         },
@@ -2832,14 +2923,13 @@ impl WorkListQuery {
     }
 }
 
-const QC_QUEUE_FILTER: &str = r#"v.qc_status IN ('pending', 'in_progress', 'submitted', 'returned')
+const QC_QUEUE_VISIT_FILTER: &str = r#"v.qc_status IN ('pending', 'in_progress', 'submitted', 'returned')
              AND NOT (
                  v.created_by = 'erp_automation' AND v.qc_status = 'pending'
                  AND v.exit_status = 'on_premises'
                  AND COALESCE(v.arrived_at, v.created_at) < NOW() - INTERVAL '7 days'
              )
-             AND NOT (v.created_by = 'erp_automation' AND v.qc_status = 'pending' AND v.exit_status = 'exited') AND ($1 = '' OR strpos(lower(concat_ws(' ', v.vehicle_number, v.official_gate_entry_ref, v.supplier_display_name)), lower($1)) > 0
-                  OR (kpmpl_plate_key($1) <> '' AND strpos(v.vehicle_number_key, kpmpl_plate_key($1)) > 0))"#;
+             AND NOT (v.created_by = 'erp_automation' AND v.qc_status = 'pending' AND v.exit_status = 'exited')"#;
 
 /// GET /qc/queue
 pub async fn get_qc_queue(
@@ -2859,6 +2949,10 @@ pub async fn get_qc_queue(
     // receiving visit, and the per-truck lookups made this list time out ("No connection").
     // Trucks the sync created from old DataMan history (over 7 days, never touched by QC)
     // are left out; they are not waiting for a sample.
+    let qc_filter = format!(
+        "{QC_QUEUE_VISIT_FILTER} AND ($1 = '' OR strpos(lower(concat_ws(' ', v.vehicle_number, v.official_gate_entry_ref, v.supplier_display_name)), lower($1)) > 0
+         OR (kpmpl_plate_key($1) <> '' AND strpos(v.vehicle_number_key, kpmpl_plate_key($1)) > 0))"
+    );
     let sql = format!(
         r#"SELECT v.*, lr.latest_revision, rr.last_return_reason
            FROM receiving_visits v
@@ -2873,10 +2967,11 @@ pub async fn get_qc_queue(
                WHERE qi.visit_id = v.id AND qr.outcome = 'returned'
                ORDER BY qr.recorded_at DESC LIMIT 1
            ) rr ON TRUE
-           WHERE {QC_QUEUE_FILTER} AND (cardinality($2::text[]) = 0 OR v.qc_status = ANY($2))
+           WHERE {qc_filter} AND (cardinality($2::text[]) = 0 OR v.qc_status = ANY($2))
            ORDER BY {} LIMIT $3 OFFSET $4"#, visit_sort_order(q.sort.as_deref().unwrap_or("oldest")));
     let search = q.search.as_deref().unwrap_or("").trim();
-    let counts_sql = format!("SELECT qc_status, count(*) FROM receiving_visits v WHERE {QC_QUEUE_FILTER} GROUP BY qc_status");
+    let counts_sql = format!("SELECT qc_status, count(*) FROM receiving_visits v WHERE {QC_QUEUE_VISIT_FILTER} AND ($1 = '' OR strpos(lower(concat_ws(' ', v.vehicle_number, v.official_gate_entry_ref, v.supplier_display_name)), lower($1)) > 0
+                  OR (kpmpl_plate_key($1) <> '' AND strpos(v.vehicle_number_key, kpmpl_plate_key($1)) > 0)) GROUP BY qc_status");
     let counts = match sqlx::query_as::<_, (String, i64)>(&counts_sql).bind(search).fetch_all(&state.pool).await {
         Ok(rows) => rows.into_iter().collect(),
         Err(_) => return err(ApiError::new("SERVER_ERROR", "Unable to count the QC queue.", 500)),
@@ -3380,22 +3475,28 @@ pub async fn get_overview(
     let today: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM receiving_visits WHERE DATE(arrived_at) = CURRENT_DATE").fetch_one(&state.pool).await.unwrap_or(0);
     let on_premises: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM receiving_visits WHERE exit_status = 'on_premises'").fetch_one(&state.pool).await.unwrap_or(0);
 
-    let awaiting_inspection: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM receiving_visits WHERE qc_status = 'pending'").fetch_one(&state.pool).await.unwrap_or(0);
+    let awaiting_inspection: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM receiving_visits v
+        WHERE {QC_QUEUE_VISIT_FILTER} AND {QC_WAITING_PREDICATE}
+          AND COALESCE(v.arrived_at, v.created_at) >= NOW() - INTERVAL '{WORKLIST_DAYS} days'"))
+        .fetch_one(&state.pool).await.unwrap_or(0);
     let in_progress: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM receiving_visits WHERE qc_status = 'in_progress'").fetch_one(&state.pool).await.unwrap_or(0);
     let returned: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM receiving_visits WHERE qc_status = 'returned'").fetch_one(&state.pool).await.unwrap_or(0);
     let awaiting_review: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM receiving_visits WHERE qc_status = 'submitted'").fetch_one(&state.pool).await.unwrap_or(0);
     let decided: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM receiving_visits WHERE qc_status IN ('accepted', 'accepted_with_deduction', 'rejected')").fetch_one(&state.pool).await.unwrap_or(0);
 
-    let needs_tare: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM receiving_visits WHERE tare_weight_value IS NULL").fetch_one(&state.pool).await.unwrap_or(0);
-    let ready_to_exit: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM receiving_visits
-        WHERE exit_status = 'on_premises' AND NULLIF(BTRIM(tare_weight_value), '') IS NOT NULL
-        AND (qc_status = 'rejected' OR (qc_status IN ('accepted', 'accepted_with_deduction')
-          AND (handwritten_grn_ref IS NOT NULL OR (grn_status = 'reference_recorded' AND NULLIF(BTRIM(official_grn_ref), '') IS NOT NULL))))").fetch_one(&state.pool).await.unwrap_or(0);
+    let needs_tare: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM receiving_visits
+        WHERE {TARE_PENDING_PREDICATE}
+          AND COALESCE(arrived_at, created_at) >= NOW() - INTERVAL '{WORKLIST_DAYS} days'"))
+        .fetch_one(&state.pool).await.unwrap_or(0);
+    let ready_to_exit: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM receiving_visits
+        WHERE {EXIT_READY_PREDICATE}
+          AND COALESCE(arrived_at, created_at) >= NOW() - INTERVAL '{WORKLIST_DAYS} days'"))
+        .fetch_one(&state.pool).await.unwrap_or(0);
     let exited_today: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM receiving_visits WHERE exit_status = 'exited' AND DATE(physical_exit_at) = CURRENT_DATE").fetch_one(&state.pool).await.unwrap_or(0);
-    let grn_pending: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM receiving_visits
-        WHERE qc_status IN ('accepted', 'accepted_with_deduction')
-        AND (grn_status = 'not_recorded' OR NULLIF(BTRIM(official_grn_ref), '') IS NULL)
-        AND (exit_status = 'exited' OR NULLIF(BTRIM(tare_weight_value), '') IS NOT NULL)").fetch_one(&state.pool).await.unwrap_or(0);
+    let grn_pending: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM receiving_visits
+        WHERE {GRN_PENDING_PREDICATE}
+          AND COALESCE(arrived_at, created_at) >= NOW() - INTERVAL '{WORKLIST_DAYS} days'"))
+        .fetch_one(&state.pool).await.unwrap_or(0);
 
     let draft: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM document_packages WHERE status = 'draft'").fetch_one(&state.pool).await.unwrap_or(0);
     let with_ho: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM document_packages WHERE status IN ('submitted_to_ho', 'under_ho_review')").fetch_one(&state.pool).await.unwrap_or(0);
@@ -3409,7 +3510,11 @@ pub async fn get_overview(
     let posting_pending: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM erp_milestones WHERE milestone_type = 'final_posting' AND status = 'pending'").fetch_one(&state.pool).await.unwrap_or(0);
     let posted: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM erp_milestones WHERE milestone_type = 'final_posting' AND status = 'confirmed'").fetch_one(&state.pool).await.unwrap_or(0);
 
-    let oldest_awaiting_qc = visits_by_status(&state.pool, "pending", 5).await;
+    let oldest_awaiting_qc = sqlx::query(&format!("SELECT * FROM receiving_visits v
+        WHERE {QC_QUEUE_VISIT_FILTER} AND {QC_WAITING_PREDICATE}
+          AND COALESCE(v.arrived_at, v.created_at) >= NOW() - INTERVAL '{WORKLIST_DAYS} days'
+        ORDER BY COALESCE(v.arrived_at, v.created_at) ASC LIMIT 5"))
+        .fetch_all(&state.pool).await.unwrap_or_default().iter().filter_map(row_to_visit).collect();
     let longest_on_premises = sqlx::query("SELECT * FROM receiving_visits WHERE exit_status = 'on_premises' ORDER BY arrived_at ASC LIMIT 5")
         .fetch_all(&state.pool)
         .await
@@ -3417,11 +3522,10 @@ pub async fn get_overview(
         .iter()
         .filter_map(row_to_visit)
         .collect();
-    let grn_pending_list = sqlx::query("SELECT * FROM receiving_visits
-        WHERE qc_status IN ('accepted', 'accepted_with_deduction')
-        AND (grn_status = 'not_recorded' OR NULLIF(BTRIM(official_grn_ref), '') IS NULL)
-        AND (exit_status = 'exited' OR NULLIF(BTRIM(tare_weight_value), '') IS NOT NULL)
-        ORDER BY COALESCE(arrived_at, created_at) ASC LIMIT 5")
+    let grn_pending_list = sqlx::query(&format!("SELECT * FROM receiving_visits
+        WHERE {GRN_PENDING_PREDICATE}
+          AND COALESCE(arrived_at, created_at) >= NOW() - INTERVAL '{WORKLIST_DAYS} days'
+        ORDER BY COALESCE(arrived_at, created_at) ASC LIMIT 5"))
         .fetch_all(&state.pool)
         .await
         .unwrap_or_default()
@@ -6708,18 +6812,6 @@ async fn load_qc_inspection(connection: &mut sqlx::PgConnection, insp_id: Uuid, 
             value: None,
         },
     })
-}
-
-async fn visits_by_status(pool: &PgPool, status: &str, limit: i64) -> Vec<ReceivingVisit> {
-    sqlx::query("SELECT * FROM receiving_visits WHERE qc_status = $1 ORDER BY arrived_at ASC LIMIT $2")
-        .bind(status)
-        .bind(limit)
-        .fetch_all(pool)
-        .await
-        .unwrap_or_default()
-        .iter()
-        .filter_map(row_to_visit)
-        .collect()
 }
 
 pub(crate) async fn add_timeline_event(

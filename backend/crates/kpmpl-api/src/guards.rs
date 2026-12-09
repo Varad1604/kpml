@@ -99,7 +99,7 @@ pub fn allowed_query_keys(method: &Method, route: &str) -> Option<&'static [&'st
         "/document-packages/{id}" => &["fresh", "local"],
         "/document-packages" | "/qc/queue" => &["page", "sort", "status", "search"],
         "/head-office/cases" | "/accounting/queue" | "/head-accountant/cases"
-        | "/admin/users" | "/qc/review-queue" | "/reports/overview" => &[],
+        | "/admin/users" | "/qc/review-queue" | "/reports/overview" | "/grn-replacement-approvals" => &[],
         _ => return None,
     };
     Some(keys)

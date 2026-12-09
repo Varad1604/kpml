@@ -43,6 +43,8 @@ export interface ReceivingApi {
   getReferenceData(): Promise<ReferenceData>;
   /** The Gate work lists as numbers, over trucks that arrived in the last `days` days. */
   getVisitCounts?(days?: number): Promise<VisitCounts>;
+  /** Pending handwritten/official GRN replacement decisions for existing approvers. */
+  listGrnReplacementApprovals(): Promise<ReceivingVisit[]>;
   /** Zero typing: DataMan gate entries for the New truck picker (live only; absent in mock). */
   listDataManGateEntries?(): Promise<DataManGateEntry[]>;
   /** Zero typing: every value for one DataMan gate entry. */

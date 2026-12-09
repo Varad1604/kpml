@@ -293,6 +293,7 @@ export function createHttpAdapter(deps: HttpAdapterDeps): ReceivingApi {
     getTimeline: (id) => call<TimelineEvent[]>('GET', `/receiving-visits/${enc(id)}/timeline`),
     getReferenceData: () => call<ReferenceData>('GET', '/reference-data/receiving'),
     getVisitCounts: (days) => call<VisitCounts>('GET', `/receiving-visits/counts${qs(days ? { days } : {})}`),
+    listGrnReplacementApprovals: () => call<ReceivingVisit[]>('GET', '/grn-replacement-approvals'),
     listDataManGateEntries: () => call<DataManGateEntry[]>('GET', '/erp/gate-entries/recent'),
     getGatePrefill: (docId) => call<DataManPrefillData>('GET', `/erp/prefill/gate/${enc(docId)}`, { timeoutMs: 12_000 }),
 

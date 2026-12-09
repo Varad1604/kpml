@@ -216,10 +216,20 @@ async fn r10_r9_1_official_over_handwritten_needs_reason_and_approval(pool: PgPo
     let audited: i64 = sqlx::query_scalar("SELECT count(*) FROM audit_events WHERE action='receiving.grn_replacement_requested' AND resource_id=$1")
         .bind(truck.to_string()).fetch_one(&pool).await?;
     assert_eq!(audited, 1);
+    let queue = server.get("/api/v1/grn-replacement-approvals").add_header("cookie", &da2).await;
+    queue.assert_status_ok();
+    assert!(queue.json::<Value>()["data"].as_array().unwrap().iter().any(|visit| visit["id"] == truck.to_string()));
+    let missing_reason = decide(&server, &da2, &pool, truck, json!({"decision": "approve"})).await?;
+    missing_reason.assert_status(StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(missing_reason.json::<Value>()["error"]["fields"]["note"].as_str().is_some());
+    for note in ["short".to_string(), "x".repeat(301)] {
+        let invalid_reason = decide(&server, &da2, &pool, truck, json!({"decision": "approve", "note": note})).await?;
+        invalid_reason.assert_status(StatusCode::UNPROCESSABLE_ENTITY);
+    }
     // A second request while one is waiting is refused.
     post_grn(&server, &gate, &pool, truck, official("QA-R10-OFF-7002", Some(reason))).await?.assert_status(StatusCode::CONFLICT);
     // The requester cannot approve their own request.
-    let selfie = decide(&server, &da1, &pool, truck, json!({"decision": "approve"})).await?;
+    let selfie = decide(&server, &da1, &pool, truck, json!({"decision": "approve", "note": "Reviewing my own request."})).await?;
     selfie.assert_status(StatusCode::FORBIDDEN);
     assert_eq!(selfie.json::<Value>()["error"]["code"], "SELF_APPROVAL_NOT_ALLOWED");
     // Every role without the approval grant gets 403 (Gate included).
@@ -239,7 +249,7 @@ async fn r10_r9_1_official_over_handwritten_needs_reason_and_approval(pool: PgPo
         .add_header("idempotency-key", Uuid::now_v7().to_string()).add_header("if-match", version.to_string())
         .json(&json!({"physicalExitAt": chrono::Utc::now(), "millChecksConfirmed": true})).await.assert_status_ok();
     // Another Document Authority approves: applied, logged.
-    let approved = decide(&server, &da2, &pool, truck, json!({"decision": "approve", "note": "Checked in DataMan"})).await?;
+    let approved = decide(&server, &da2, &pool, truck, json!({"decision": "approve", "note": "Checked against DataMan."})).await?;
     approved.assert_status_ok();
     let data = approved.json::<Value>()["data"].clone();
     assert_eq!(data["grnStatus"], "reference_recorded");
@@ -253,7 +263,7 @@ async fn r10_r9_1_official_over_handwritten_needs_reason_and_approval(pool: PgPo
         .bind(truck.to_string()).fetch_one(&pool).await?;
     assert_eq!(audited, 1);
     // Nothing left to decide.
-    decide(&server, &da1, &pool, truck, json!({"decision": "approve"})).await?.assert_status(StatusCode::CONFLICT);
+    decide(&server, &da1, &pool, truck, json!({"decision": "approve", "note": "Already decided."})).await?.assert_status(StatusCode::CONFLICT);
 
     // Reject: allowed, audited, the handwritten GRN stays.
     let (second, day2) = truck_arrived(&pool, "MH20QA8402", hour).await?;
@@ -271,7 +281,7 @@ async fn r10_r9_1_official_over_handwritten_needs_reason_and_approval(pool: PgPo
 
     // Head Office holds the same approval grant and may approve a Gate request.
     post_grn(&server, &gate, &pool, second, official("QA-R10-OFF-7003", Some(reason))).await?.assert_status(StatusCode::ACCEPTED);
-    decide(&server, &ho, &pool, second, json!({"decision": "approve"})).await?.assert_status_ok();
+    decide(&server, &ho, &pool, second, json!({"decision": "approve", "note": "Checked against the source."})).await?.assert_status_ok();
 
     // Approval re-runs the uniqueness check: the GRN was taken by another truck meanwhile.
     let (third, day3) = truck_arrived(&pool, "MH20QA8403", hour).await?;
@@ -279,7 +289,7 @@ async fn r10_r9_1_official_over_handwritten_needs_reason_and_approval(pool: PgPo
     post_grn(&server, &gate, &pool, third, hw("HW-7004", day3)).await?.assert_status_ok();
     post_grn(&server, &gate, &pool, third, official("QA-R10-OFF-7004", Some(reason))).await?.assert_status(StatusCode::ACCEPTED);
     post_grn(&server, &gate, &pool, other, official("QA R10 OFF 7OO4", None)).await?.assert_status_ok();
-    let late = decide(&server, &da2, &pool, third, json!({"decision": "approve"})).await?;
+    let late = decide(&server, &da2, &pool, third, json!({"decision": "approve", "note": "Checked against the source."})).await?;
     late.assert_status(StatusCode::CONFLICT);
     assert_eq!(late.json::<Value>()["error"]["code"], "GRN_ALREADY_USED");
     let still: Option<String> = sqlx::query_scalar("SELECT official_grn_ref FROM receiving_visits WHERE id=$1").bind(third).fetch_one(&pool).await?;

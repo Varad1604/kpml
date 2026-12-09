@@ -14,6 +14,7 @@ export const navItems: NavItem[] = [
   { to: '/receiving/new', label: 'New receiving', caps: ['receiving.create'] },
   { to: '/receiving', label: 'Register', caps: ['receiving.view'], end: true },
   { to: '/gate/follow-up', label: 'Tare, exit, GRN', caps: ['gate.followup'] },
+  { to: '/approvals/grn-replacements', label: 'GRN approvals', caps: ['erp.plant_head_approval'] },
   { to: '/qc', label: 'QC queue', caps: ['qc.measure', 'qc.decide'], end: true },
   { to: '/documents', label: 'Documents', caps: ['docs.prepare'] },
   { to: '/head-office', label: 'HO inbox', caps: ['ho.inbox'] },

@@ -41,7 +41,7 @@ it('allows arrival times within 10 minutes of the current time', async () => {
   });
   fireEvent.click(screen.getByText('Next'));
 
-  expect(await screen.findByRole('combobox', { name: /^Material/ })).toBeTruthy();
+  expect(await screen.findByLabelText(/^Material/)).toBeTruthy();
 });
 
 it('rejects arrival times more than 10 minutes in the future', async () => {
@@ -90,11 +90,48 @@ it('informs the gate and still saves a confirmed DataMan truck with an unapprove
     fireEvent.click(await screen.findByRole('button', { name: /QA-R64-confirmed/ }));
     await screen.findByDisplayValue(entry.vehicle);
     fireEvent.click(screen.getByText('Next'));
-    expect(await screen.findByText(/Not on the approved list yet; saved from DataMan/)).toBeTruthy();
+    expect(await screen.findByLabelText(/^Material/)).toBeTruthy();
+    expect(screen.queryByText(/Not on the approved list yet/)).toBeNull();
     fireEvent.click(screen.getByText('Next'));
     fireEvent.click(screen.getByText('Next'));
     fireEvent.click(screen.getByText('Save and send to QC'));
     expect(await screen.findByText('Saved and sent to QC')).toBeTruthy();
+  } finally {
+    delete api.listDataManGateEntries;
+    delete api.getGatePrefill;
+  }
+});
+
+it('allows a reasoned approved-supplier correction without writing back to DataMan', async () => {
+  const { api } = await import('../../api');
+  const entry = { docId: 'QA-R64-supplier-override', vehicle: 'MH20AB1234', partyCode: 'P1', supplier: 'QA-R64-unapproved', gateConfirmed: false };
+  const createVisit = vi.fn(async (values: object) => ({ ...values, id: 'QA-R64-override-visit', createdAt: new Date().toISOString() }));
+  Object.assign(api, {
+    createVisit,
+    listDataManGateEntries: async () => [entry],
+    getGatePrefill: async () => ({ entry, material: 'QA-R64-Kraft', weighment: { gross: '12000' } }),
+  });
+  try {
+    window.scrollTo = vi.fn();
+    render(<RouterProvider router={createMemoryRouter([{ path: '/', element: <NewReceivingPage /> }])} />);
+    fireEvent.click(await screen.findByRole('button', { name: /QA-R64-supplier-override/ }));
+    await screen.findByDisplayValue(entry.vehicle);
+    fireEvent.click(screen.getByText('Next'));
+    fireEvent.click(await screen.findByRole('button', { name: /Correct supplier/ }));
+
+    const supplier = screen.getByLabelText(/^Supplier/);
+    expect((supplier as HTMLInputElement).readOnly).toBe(false);
+    fireEvent.change(supplier, { target: { value: suppliers[0] } });
+    fireEvent.click(screen.getByRole('button', { name: 'Driver documents differ from DataMan.' }));
+    fireEvent.click(screen.getByText('Next'));
+    fireEvent.click(screen.getByText('Next'));
+    fireEvent.click(screen.getByText('Save and send to QC'));
+
+    await screen.findByText('Saved and sent to QC');
+    expect(createVisit).toHaveBeenCalledWith(
+      expect.objectContaining({ supplierDisplayName: suppliers[0], supplierOverrideReason: 'Driver documents differ from DataMan.' }),
+      expect.anything(),
+    );
   } finally {
     delete api.listDataManGateEntries;
     delete api.getGatePrefill;

@@ -21,6 +21,7 @@ import { ErpMilestonesPage, HoInboxPage, HoReviewPage } from './features/ho/HoPa
 import { AccountingPackagePage, AccountingQueuePage } from './features/accounting/AccountingPages';
 import { HomePage } from './features/home/HomePage';
 import { NotFound } from './features/placeholders/NotFound';
+import { GrnApprovalsPage } from './features/approvals/GrnApprovalsPage';
 
 /**
  * Hash routing keeps the prototype hostable as static files without server rewrites.
@@ -38,6 +39,7 @@ export const routes = [
         { path: 'gate', element: <RequireCap cap="receiving.create"><GateDashboardPage /></RequireCap> },
         { path: 'gate/follow-up', element: <RequireCap cap="gate.followup"><FollowUpListPage /></RequireCap> },
         { path: 'gate/follow-up/:id', element: <RequireCap cap="gate.followup"><FollowUpPage /></RequireCap> },
+        { path: 'approvals/grn-replacements', element: <RequireCap cap="erp.plant_head_approval"><GrnApprovalsPage /></RequireCap> },
         { path: 'receiving', element: <RequireCap cap="receiving.view"><ReceivingRegisterPage /></RequireCap> },
         { path: 'receiving/new', element: <RequireCap cap="receiving.create"><NewReceivingPage /></RequireCap> },
         { path: 'receiving/:id', element: <RequireCap cap="receiving.view"><VisitDetailPage /></RequireCap> },

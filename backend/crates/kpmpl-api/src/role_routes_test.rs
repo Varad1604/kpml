@@ -398,6 +398,47 @@ async fn audited_write_role_matrix(pool: PgPool) -> Result<(), Box<dyn std::erro
                 .await;
             exit.assert_status(StatusCode::CONFLICT);
             assert!(exit.text().contains("A final QC decision is required"), "{}", exit.text());
+            if *role == "gate_doc_authority" {
+                for (suffix, qc, tare, grn) in [
+                    ("qc-pending", "pending", None, "not_recorded"),
+                    ("qc-progress", "in_progress", None, "not_recorded"),
+                    ("tare-pending", "accepted", None, "not_recorded"),
+                    ("grn-pending", "accepted", Some("8000"), "not_recorded"),
+                ] {
+                    sqlx::query("INSERT INTO receiving_visits
+                        (id, official_gate_entry_ref, vehicle_number, supplier_display_name, material_display_name,
+                         created_by, qc_status, exit_status, tare_weight_value, grn_status)
+                        VALUES ($1,$2,'QA-R64-COUNT-TRUCK','QA-R64-count-supplier','WASTE KRAFT',
+                         'fixture',$3,'on_premises',$4,$5)")
+                        .bind(Uuid::now_v7())
+                        .bind(format!("QA-R64-count-{suffix}-{}", Uuid::now_v7()))
+                        .bind(qc)
+                        .bind(tare)
+                        .bind(grn)
+                        .execute(&pool)
+                        .await?;
+                }
+
+                let counts = server.get("/api/v1/receiving-visits/counts?days=7")
+                    .add_header("cookie", &cookie).await;
+                counts.assert_status_ok();
+                let counts = counts.json::<Value>()["data"].clone();
+                let overview = server.get("/api/v1/reports/overview")
+                    .add_header("cookie", &cookie).await;
+                overview.assert_status_ok();
+                let overview = overview.json::<Value>()["data"].clone();
+                assert_eq!(overview["gate"]["needsTare"], counts["needsTare"]);
+                assert_eq!(overview["gate"]["grnPending"], counts["grnPending"]);
+
+                let waiting_qc = server.get("/api/v1/receiving-visits?qcStatus=pending&qcStatus=in_progress&sinceDays=7&pageSize=1")
+                    .add_header("cookie", &cookie).await;
+                waiting_qc.assert_status_ok();
+                assert_eq!(waiting_qc.json::<Value>()["data"]["total"], overview["qc"]["awaitingInspection"]);
+                let pending_grn = server.get("/api/v1/receiving-visits?qcStatus=accepted&qcStatus=accepted_with_deduction&grnStatus=official_pending&sinceDays=7&pageSize=1")
+                    .add_header("cookie", &cookie).await;
+                pending_grn.assert_status_ok();
+                assert_eq!(pending_grn.json::<Value>()["data"]["total"], counts["grnPending"]);
+            }
         }
         if *role == "gate" {
             let route = "/api/v1/receiving-visits";
@@ -594,6 +635,7 @@ async fn audited_write_role_matrix(pool: PgPool) -> Result<(), Box<dyn std::erro
             "head_accountant",
             "admin",
         ];
+        let grn_approvers = &["gate_doc_authority", "ho"];
         let qc_queue = &["gate", "gate_doc_authority", "qc", "qc_reviewer"];
         let sync_audit = &["accountant", "admin"];
         let reads: &[(&str, &[&str])] = &[
@@ -601,6 +643,7 @@ async fn audited_write_role_matrix(pool: PgPool) -> Result<(), Box<dyn std::erro
             ("/qc/queue", qc_queue),
             ("/qc/review-queue", &["qc", "qc_reviewer"]),
             ("/reports/overview", reporting),
+            ("/grn-replacement-approvals", grn_approvers),
             (
                 "/reports/receiving.csv",
                 &[
@@ -881,7 +924,7 @@ async fn audited_write_role_matrix(pool: PgPool) -> Result<(), Box<dyn std::erro
                     let approver = second_approver(app, &pool, "role-test-approver-r64").await?;
                     let official = app.post(&format!("/api/v1/receiving-visits/{visit}/grn-replacement-decisions")).add_header("cookie",&approver)
                         .add_header("x-requested-with","kpmpl-web").add_header("idempotency-key",Uuid::now_v7().to_string())
-                        .add_header("if-match","2").json(&json!({"decision":"approve"})).await;
+                        .add_header("if-match","2").json(&json!({"decision":"approve","note":"Verified against DataMan."})).await;
                     official.assert_status_ok();
                     assert_eq!(official.json::<Value>()["data"]["grnStatus"], "reference_recorded");
                 }
@@ -1042,7 +1085,7 @@ async fn audited_write_role_matrix(pool: PgPool) -> Result<(), Box<dyn std::erro
                 .add_header("x-requested-with", "kpmpl-web")
                 .add_header("idempotency-key", Uuid::now_v7().to_string())
                 .add_header("if-match", "4")
-                .json(&json!({"decision":"approve"})).await;
+                .json(&json!({"decision":"approve","note":"Verified against DataMan."})).await;
             reconciled.assert_status_ok();
             let data = reconciled.json::<Value>();
             assert_eq!(data["data"]["grnStatus"], "reference_recorded");
@@ -1647,6 +1690,18 @@ async fn dataman_confirmed_save_bypasses_unapproved_masters(
             }),
         ),
         (
+            "QA-R64-SUPPLIER-OVERRIDE".to_string(),
+            json!({
+                "entry": {
+                    "vehicle": "QA-R64-SUPPLIER-OVERRIDE-TRUCK",
+                    "supplier": R64_UNAPPROVED_SUPPLIER,
+                    "remark": "QA-R64 DataMan supplier override"
+                },
+                "material": "WASTE KRAFT",
+                "weighment": {"gross": "13000.000"}
+            }),
+        ),
+        (
             "QA-R64-existing-visit".to_string(),
             json!({
                 "entry": {
@@ -1809,6 +1864,63 @@ async fn dataman_confirmed_save_bypasses_unapproved_masters(
         .await?;
         assert!(confirmed, "the route must persist the new visit");
     }
+
+    let short_reason = server.post("/api/v1/receiving-visits")
+        .add_header("cookie", &cookie)
+        .add_header("x-requested-with", "kpmpl-web")
+        .add_header("idempotency-key", Uuid::now_v7().to_string())
+        .json(&json!({
+            "officialGateEntryRef": "QA-R64-SUPPLIER-OVERRIDE",
+            "vehicleNumber": "QA-R64-SUPPLIER-OVERRIDE-TRUCK",
+            "supplierDisplayName": "QA-R64-approved-supplier",
+            "supplierOverrideReason": "short",
+            "materialDisplayName": "WASTE KRAFT",
+            "grossWeight": {"value": "13000", "unit": "kg"}
+        }))
+        .await;
+    short_reason.assert_status(StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(short_reason.json::<Value>()["error"]["fields"]["supplierOverrideReason"].as_str().is_some());
+
+    let long_reason = server.post("/api/v1/receiving-visits")
+        .add_header("cookie", &cookie)
+        .add_header("x-requested-with", "kpmpl-web")
+        .add_header("idempotency-key", Uuid::now_v7().to_string())
+        .json(&json!({
+            "officialGateEntryRef": "QA-R64-SUPPLIER-OVERRIDE",
+            "vehicleNumber": "QA-R64-SUPPLIER-OVERRIDE-TRUCK",
+            "supplierDisplayName": "QA-R64-approved-supplier",
+            "supplierOverrideReason": "x".repeat(301),
+            "materialDisplayName": "WASTE KRAFT",
+            "grossWeight": {"value": "13000", "unit": "kg"}
+        }))
+        .await;
+    long_reason.assert_status(StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(long_reason.json::<Value>()["error"]["fields"]["supplierOverrideReason"].as_str().is_some());
+
+    let supplier_override_reason = "Driver documents differ from DataMan.";
+    let supplier_override = server.post("/api/v1/receiving-visits")
+        .add_header("cookie", &cookie)
+        .add_header("x-requested-with", "kpmpl-web")
+        .add_header("idempotency-key", Uuid::now_v7().to_string())
+        .json(&json!({
+            "officialGateEntryRef": "QA-R64-SUPPLIER-OVERRIDE",
+            "vehicleNumber": "QA-R64-SUPPLIER-OVERRIDE-TRUCK",
+            "supplierDisplayName": "QA-R64-approved-supplier",
+            "supplierOverrideReason": supplier_override_reason,
+            "materialDisplayName": "WASTE KRAFT",
+            "grossWeight": {"value": "13000", "unit": "kg"},
+            "notes": "Manual supplier correction reason recorded."
+        }))
+        .await;
+    supplier_override.assert_status(StatusCode::CREATED);
+    let saved_supplier: String = sqlx::query_scalar("SELECT supplier_display_name FROM receiving_visits WHERE official_gate_entry_ref='QA-R64-SUPPLIER-OVERRIDE'")
+        .fetch_one(&pool).await?;
+    assert_eq!(saved_supplier, "QA-R64-approved-supplier");
+    let override_event: Option<String> = sqlx::query_scalar("SELECT detail FROM timeline_events
+        WHERE visit_id=(SELECT id FROM receiving_visits WHERE official_gate_entry_ref='QA-R64-SUPPLIER-OVERRIDE')
+          AND action='supplier_overridden'")
+        .fetch_optional(&pool).await?;
+    assert!(override_event.unwrap_or_default().contains(supplier_override_reason));
 
     let existing_id = Uuid::now_v7();
     sqlx::query("INSERT INTO receiving_visits

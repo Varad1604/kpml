@@ -34,7 +34,7 @@ export function ReceivingRegisterPage() {
   // U2: 50 trucks a page, with a date window, instead of rendering every truck at once.
   const PAGE_SIZE = 50;
   const [page, setPage] = useState(1);
-  const [sinceDays, setSinceDays] = useState<number | undefined>(30);
+  const [sinceDays, setSinceDays] = useState<number | undefined>(7);
   // Round 6.2 (U2): sort the register; 'newest' is the old default order.
   const [sort, setSort] = useState<VisitSort>('newest');
   useEffect(() => { setPage(1); }, [view, search, sinceDays, sort]);

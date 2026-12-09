@@ -187,6 +187,8 @@ export interface CreateReceivingVisitInput {
   notes?: string;
   /** U11: reason for correcting a wrong DataMan plate (10-300 characters). */
   vehicleOverrideReason?: string;
+  /** Reason for correcting a DataMan supplier in the receiving record (10-300 characters). */
+  supplierOverrideReason?: string;
   /** S7-1: supervisor reason (10-300 characters) to allow a second open visit for the same plate. */
   duplicateOverrideReason?: string;
   /** Round 10 R10-1: supervisor reason (10-300 characters) to accept a plate that is not in Indian format. */
@@ -324,7 +326,7 @@ export interface PendingGrnReplacement {
 
 export interface GrnReplacementDecisionInput {
   decision: 'approve' | 'reject';
-  note?: string;
+  note: string;
 }
 
 export interface CorrectVisitInput {

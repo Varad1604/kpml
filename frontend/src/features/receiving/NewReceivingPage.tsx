@@ -213,6 +213,7 @@ export function NewReceivingPage() {
         ['Material', values.materialDisplayName, ref.state.data.materials]] as const)
       .filter(([, value, names]) => value && !names.some(name => normalizeMaster(name) === normalizeMaster(value)))
     : [];
+  const unapprovedSupplier = unapproved.some(([label]) => label === 'Supplier');
 
   const dirty = useMemo(() => !saved && !picking && JSON.stringify(values) !== JSON.stringify(empty), [values, saved, picking]);
   useEffect(() => {
@@ -247,7 +248,8 @@ export function NewReceivingPage() {
     }
     // V-4: a truck that is not in DataMan needs a reason for the manual entry.
     if (step === 2 && !picked && values.notes.trim().length < 10) { setErrors({ notes: 'This truck is not in DataMan. Enter the reason for a manual entry (at least 10 characters).' }); return; }
-    if (step === 1 && picked && (!values.supplierDisplayName || !values.materialDisplayName)) { setErrors({ materialDisplayName: 'DataMan has no material for this truck yet. It fills in by itself once the weighbridge slip is saved in DataMan.' }); return; }
+    if (step === 1 && picked && !values.supplierDisplayName) { setErrors({ supplierDisplayName: 'Enter the supplier before continuing.' }); return; }
+    if (step === 1 && picked && !values.materialDisplayName) { setErrors({ materialDisplayName: 'DataMan has no material for this truck yet. It fills in by itself once the weighbridge slip is saved in DataMan.' }); return; }
     if (step === 2 && picked && !values.gross) { setErrors({ gross: 'DataMan has no loaded weight for this truck yet. It fills in by itself once the weighbridge slip is saved in DataMan.' }); return; }
     const { errors: e } = validate(values);
     const mine: Errors = {};
@@ -268,7 +270,9 @@ export function NewReceivingPage() {
       ? { ...values, notes: `${values.notes ? `${values.notes}\n` : ''}[Manual override: ${[...manual].map((k) => fieldName[k] ?? k).join(', ')} — ${manualReason.trim()}]`.slice(0, 500) }
       : values;
     const { errors: e, payload: basePayload } = validate(withNote);
-    let payload = basePayload && manual.has('vehicleNumber') ? { ...basePayload, vehicleOverrideReason: manualReason.trim() } : basePayload;
+    let payload = basePayload;
+    if (payload && manual.has('vehicleNumber')) payload = { ...payload, vehicleOverrideReason: manualReason.trim() };
+    if (payload && manual.has('supplierDisplayName')) payload = { ...payload, supplierOverrideReason: manualReason.trim() };
     if (payload && serverError?.code === 'VEHICLE_ALREADY_INSIDE' && plateOverride.trim()) {
       if (plateOverride.trim().length < 10) { setServerError(serverError); setErrors({ vehicleNumber: 'Give the reason for a second entry (at least 10 characters).' }); return; }
       payload = { ...payload, duplicateOverrideReason: plateOverride.trim() };
@@ -383,10 +387,13 @@ export function NewReceivingPage() {
         )}
         {step === 1 && (
           <StepPanel title="What is it carrying?" hint={locked.supplierDisplayName ? 'Read from DataMan.' : 'Start typing to pick from the list.'}>
-            {unapproved.map(([label, value]) => <Note key={label}>{label} · {value} · Not on the approved list yet; saved from DataMan</Note>)}
             {!picked && ref.state.status === 'error' && <Alert tone="danger">Could not load the approved master. <button type="button" onClick={ref.reload}>Retry</button></Alert>}
             {picked && <DataManWait missing={waitingFor.filter((k) => k !== 'gross').length > 0 || supplierIsCode} onCheck={() => pick({ docId: values.officialGateEntryRef } as DataManGateEntry)} busy={!!picking}
-              onOverride={() => overrideKeys([...(supplierIsCode ? ['supplierDisplayName' as const] : []), ...(['materialDisplayName', 'challanRef', 'poRef'] as const).filter((k) => !values[k])])} />}
+              onOverride={() => overrideKeys([...(supplierIsCode || !values.supplierDisplayName ? ['supplierDisplayName' as const] : []), ...(['materialDisplayName', 'challanRef', 'poRef'] as const).filter((k) => !values[k])])} />}
+            {picked && unapprovedSupplier && !manual.has('supplierDisplayName') &&
+              <button type="button" className="self-start text-[15px] font-semibold text-brand-700 underline" onClick={() => overrideKeys(['supplierDisplayName'])}>
+                Supplier not approved? Correct supplier
+              </button>}
             {manual.size > 0 && <ManualReason value={manualReason} onChange={setManualReason} error={errors.notes} />}
             <MasterField options={ref.state.status === 'success' ? ref.state.data.suppliers : []} label="Supplier" required autoComplete="off" value={values.supplierDisplayName} onChange={set('supplierDisplayName')} error={errors.supplierDisplayName} autoFocus={!picked && !locked.supplierDisplayName} {...lockProps('supplierDisplayName')} />
             <MasterField options={ref.state.status === 'success' ? ref.state.data.materials : []} label="Material" required autoComplete="off" value={values.materialDisplayName} onChange={set('materialDisplayName')} error={errors.materialDisplayName} {...lockProps('materialDisplayName')} />
