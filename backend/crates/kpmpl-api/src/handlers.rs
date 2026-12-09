@@ -3382,6 +3382,8 @@ pub async fn get_overview(
     let with_ho: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM document_packages WHERE status IN ('submitted_to_ho', 'under_ho_review')").fetch_one(&state.pool).await.unwrap_or(0);
     let correction_requested: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM document_packages WHERE status = 'correction_requested'").fetch_one(&state.pool).await.unwrap_or(0);
     let verified: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM document_packages WHERE status = 'verified'").fetch_one(&state.pool).await.unwrap_or(0);
+    let with_accounting: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM document_packages WHERE status IN ('with_accounting', 'with_head_accountant', 'accounting_approved')").fetch_one(&state.pool).await.unwrap_or(0);
+    let bill_posted: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM document_packages WHERE status = 'bill_posted'").fetch_one(&state.pool).await.unwrap_or(0);
 
     let approval_pending: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM erp_milestones WHERE milestone_type = 'plant_head_grn_approval' AND status = 'pending'").fetch_one(&state.pool).await.unwrap_or(0);
     let voucher_pending: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM erp_milestones WHERE milestone_type = 'purchase_voucher' AND status = 'pending'").fetch_one(&state.pool).await.unwrap_or(0);
@@ -3413,7 +3415,7 @@ pub async fn get_overview(
         receiving: OverviewReceiving { total, today, on_premises },
         qc: OverviewQc { awaiting_inspection, in_progress, returned, awaiting_review, decided },
         gate: OverviewGate { needs_tare, ready_to_exit, exited_today, grn_pending },
-        documents: OverviewDocuments { draft, with_ho, correction_requested, verified },
+        documents: OverviewDocuments { draft, with_ho, correction_requested, verified, with_accounting, bill_posted },
         erp: OverviewErp { approval_pending, voucher_pending, posting_pending, posted },
         oldest_awaiting_qc,
         longest_on_premises,

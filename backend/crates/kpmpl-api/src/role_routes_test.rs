@@ -639,6 +639,11 @@ async fn audited_write_role_matrix(pool: PgPool) -> Result<(), Box<dyn std::erro
                     "{role} {route}: {}",
                     response.text()
                 );
+                if *route == "/reports/overview" {
+                    let documents = &response.json::<Value>()["data"]["documents"];
+                    assert!(documents["withAccounting"].is_number());
+                    assert!(documents["billPosted"].is_number());
+                }
             } else {
                 assert_eq!(
                     response.status_code(),

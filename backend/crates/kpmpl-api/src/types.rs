@@ -452,6 +452,8 @@ pub struct OverviewDocuments {
     pub with_ho: i64,
     pub correction_requested: i64,
     pub verified: i64,
+    pub with_accounting: i64,
+    pub bill_posted: i64,
 }
 
 #[derive(Debug, Clone, Serialize)]
