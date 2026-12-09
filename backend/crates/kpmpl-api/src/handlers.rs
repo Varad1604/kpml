@@ -2958,14 +2958,21 @@ pub async fn submit_qc(
     }
 
     let mut measurements = std::collections::HashSet::new();
+    let mut total_percent_milli = 0_i128;
     for reading in &input.measurements {
-        let valid_value = kpmpl_domain::MilliKilogram::from_kg_str(&reading.value)
-            .is_ok_and(|value| value.0 <= 100_000 && value.0 % 10 == 0);
+        let value = match kpmpl_domain::MilliKilogram::from_kg_str(&reading.value) {
+            Ok(value) if value.0 <= 100_000 && value.0 % 10 == 0 => value,
+            _ => return err(accounting_field_error("measurements", "Enter distinct moisture and impurity percentages from 0 to 100, with up to two decimal places.")),
+        };
         if !matches!(reading.code.as_str(), "moisture" | "impurity")
-            || reading.unit != "percent" || !valid_value || !measurements.insert(reading.code.as_str())
+            || reading.unit != "percent" || !measurements.insert(reading.code.as_str())
         {
             return err(accounting_field_error("measurements", "Enter distinct moisture and impurity percentages from 0 to 100, with up to two decimal places."));
         }
+        total_percent_milli += value.0;
+    }
+    if measurements.len() == 2 && total_percent_milli > 100_000 {
+        return err(accounting_field_error("measurements", "Moisture plus impurity must not exceed 100%."));
     }
     if input.intent == "submit" && measurements.len() != 2 {
         return err(accounting_field_error("measurements", "Enter both readings before submitting."));

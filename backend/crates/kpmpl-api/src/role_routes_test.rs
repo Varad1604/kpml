@@ -1052,6 +1052,16 @@ async fn audited_write_role_matrix(pool: PgPool) -> Result<(), Box<dyn std::erro
                 .bind(id).execute(&pool).await?;
             let path = format!("/api/v1/receiving-visits/{id}/qc-inspections");
             let key = Uuid::now_v7().to_string();
+            let combined_over = server.post(&path).add_header("cookie", &cookie)
+                .add_header("x-requested-with","kpmpl-web").add_header("idempotency-key",Uuid::now_v7().to_string())
+                .add_header("if-match","1")
+                .json(&json!({"intent":"draft","measurements":[
+                    {"code":"moisture","value":"60.01","unit":"percent"},
+                    {"code":"impurity","value":"40.00","unit":"percent"}
+                ]}))
+                .await;
+            combined_over.assert_status(StatusCode::UNPROCESSABLE_ENTITY);
+            assert!(combined_over.text().contains("Moisture plus impurity must not exceed 100%"), "{}", combined_over.text());
             server.post(&path).add_header("cookie", &cookie)
                 .add_header("x-requested-with","kpmpl-web").add_header("idempotency-key",Uuid::now_v7().to_string())
                 .add_header("if-match","1")

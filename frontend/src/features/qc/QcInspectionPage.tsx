@@ -116,6 +116,9 @@ function InspectionForm({ visit, inspection, onSaved, notice, setNotice }: {
       const r = parseDecimalInput(raw, { maxDecimals: 2, label: `${code} reading`, max: 100 });
       if (!r.ok) e[code] = r.message; else out.push({ code, value: r.value, unit: 'percent' });
     }
+    if (out.length === 2 && percentageHundredths(out[0].value) + percentageHundredths(out[1].value) > 10_000n) {
+      e.moisture = 'Moisture plus impurity must not exceed 100%.';
+    }
     if (intent === 'submit' && out.some(m => isAboveLimit(m.code, m.value, limits)) &&
         (vals.remarks.trim().length < 10 || vals.remarks.trim().length > 500)) e.remarks = 'Enter remarks of 10 to 500 characters for an above-limit reading.';
     if (intent === 'submit' && isResubmission && !vals.revisionReason.trim()) e.revisionReason = 'Explain what changed in this revision.';
@@ -156,9 +159,14 @@ function InspectionForm({ visit, inspection, onSaved, notice, setNotice }: {
   function next() {
     const e: Partial<Record<keyof FormVals, string>> = {};
     if (step === 0) {
+      const validReadings: string[] = [];
       for (const code of ['moisture', 'impurity'] as const) {
         const r = parseDecimalInput(vals[code], { maxDecimals: 2, label: `${code} reading`, max: 100 });
-        if (!r.ok) e[code] = r.message;
+        if (!r.ok) e[code] = r.message; else validReadings.push(r.value);
+      }
+      if (validReadings.length === 2 &&
+          percentageHundredths(validReadings[0]) + percentageHundredths(validReadings[1]) > 10_000n) {
+        e.moisture = 'Moisture plus impurity must not exceed 100%.';
       }
     }
     if (step === 1 && isResubmission && !vals.revisionReason.trim()) e.revisionReason = 'Explain what changed in this revision.';
@@ -296,6 +304,11 @@ function InspectionForm({ visit, inspection, onSaved, notice, setNotice }: {
       <UnsavedChangesGuard when={editable && dirty && !busy && !notice} message="Your QC readings have not been saved and will be lost." />
     </div>
   );
+}
+
+function percentageHundredths(value: string): bigint {
+  const [whole, fraction = ''] = value.split('.');
+  return BigInt(whole) * 100n + BigInt(fraction.padEnd(2, '0'));
 }
 
 /**
