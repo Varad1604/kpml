@@ -1565,6 +1565,18 @@ async fn dataman_confirmed_save_bypasses_unapproved_masters(
                 "weighment": {"gross": "13000.000"}
             }),
         ),
+        (
+            "QA-R64-existing-visit".to_string(),
+            json!({
+                "entry": {
+                    "vehicle": "QA-R64-EXISTING-TRUCK",
+                    "supplier": "QA-R64-approved-supplier",
+                    "remark": "QA-R64 existing DataMan visit"
+                },
+                "material": "WASTE KRAFT",
+                "weighment": {"gross": "14000.000"}
+            }),
+        ),
     ]);
     let document_root =
         std::env::temp_dir().join(format!("kpmpl-r64-dataman-test-{}", Uuid::now_v7()));
@@ -1668,16 +1680,6 @@ async fn dataman_confirmed_save_bypasses_unapproved_masters(
         ),
     ];
     for (gate_ref, vehicle, supplier, material) in cases {
-        sqlx::query("INSERT INTO receiving_visits
-            (official_gate_entry_ref,vehicle_number,supplier_display_name,material_display_name,created_by,exit_status)
-            VALUES ($1,$2,$3,$4,'erp_automation','on_premises')")
-            .bind(gate_ref)
-            .bind(vehicle)
-            .bind(supplier)
-            .bind(material)
-            .execute(&pool)
-            .await?;
-
         let response = server
             .post("/api/v1/receiving-visits")
             .add_header("cookie", &cookie)
@@ -1715,17 +1717,43 @@ async fn dataman_confirmed_save_bypasses_unapproved_masters(
         assert_eq!(saved_supplier, supplier);
         assert_eq!(saved_material, material);
         assert_eq!(saved_notes.as_deref(), Some("QA-R64 DataMan confirmed load"));
-        assert_eq!(created_by, "erp_automation");
+        assert_ne!(created_by, "erp_automation");
         let confirmed: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM timeline_events
              WHERE visit_id=(SELECT id FROM receiving_visits WHERE official_gate_entry_ref=$1)
-             AND action='gate_confirmed')",
+             AND action='created')",
         )
         .bind(gate_ref)
         .fetch_one(&pool)
         .await?;
-        assert!(confirmed, "the route must persist the gate confirmation");
+        assert!(confirmed, "the route must persist the new visit");
     }
+
+    let existing_id = Uuid::now_v7();
+    sqlx::query("INSERT INTO receiving_visits
+        (id,official_gate_entry_ref,vehicle_number,supplier_display_name,material_display_name,created_by,exit_status)
+        VALUES ($1,'QA-R64-existing-visit','QA-R64-EXISTING-TRUCK','QA-R64-approved-supplier','WASTE KRAFT','erp_automation','on_premises')")
+        .bind(existing_id).execute(&pool).await?;
+    let duplicate = server.post("/api/v1/receiving-visits")
+        .add_header("cookie", &cookie)
+        .add_header("x-requested-with", "kpmpl-web")
+        .add_header("idempotency-key", Uuid::now_v7().to_string())
+        .json(&json!({
+            "officialGateEntryRef": "QA-R64-existing-visit",
+            "vehicleNumber": "QA-R64-EXISTING-TRUCK",
+            "supplierDisplayName": "QA-R64-approved-supplier",
+            "materialDisplayName": "WASTE KRAFT",
+            "grossWeight": {"value": "14000", "unit": "kg"}
+        }))
+        .await;
+    duplicate.assert_status(StatusCode::CONFLICT);
+    let duplicate_body = duplicate.json::<Value>();
+    assert_eq!(duplicate_body["error"]["code"], "DUPLICATE_CANDIDATE");
+    assert!(duplicate_body["error"]["message"].as_str().unwrap_or_default().contains("already has a visit"));
+    assert_eq!(duplicate_body["error"]["meta"]["existingId"], existing_id.to_string());
+    let unchanged: String = sqlx::query_scalar("SELECT created_by FROM receiving_visits WHERE id=$1")
+        .bind(existing_id).fetch_one(&pool).await?;
+    assert_eq!(unchanged, "erp_automation");
 
     let manual = server
         .post("/api/v1/receiving-visits")

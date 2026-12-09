@@ -69,3 +69,20 @@ it('informs the gate and still saves a confirmed DataMan truck with an unapprove
     delete api.getGatePrefill;
   }
 });
+
+it('hides DataMan entries that already have a visit, even when gate confirmation is false', async () => {
+  const { api } = await import('../../api');
+  Object.assign(api, {
+    listDataManGateEntries: async () => [
+      { docId: 'QA-R64-open', gateNo: 'QA-R64-open', vehicle: 'MH20AB1234', partyCode: 'P1', arrivedAt: null, exited: false, visitId: null, gateConfirmed: false },
+      { docId: 'QA-R64-existing', gateNo: 'QA-R64-existing', vehicle: 'MH20AB1235', partyCode: 'P1', arrivedAt: null, exited: false, visitId: 'existing-visit', gateConfirmed: false },
+    ],
+  });
+  try {
+    render(<RouterProvider router={createMemoryRouter([{ path: '/', element: <NewReceivingPage /> }])} />);
+    expect(await screen.findByRole('button', { name: /QA-R64-open/ })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /QA-R64-existing/ })).toBeNull();
+  } finally {
+    delete api.listDataManGateEntries;
+  }
+});

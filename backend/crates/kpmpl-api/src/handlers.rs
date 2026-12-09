@@ -1254,6 +1254,24 @@ pub async fn create_visit(
     if crate::dataman_checks::is_dataman_lookalike(&input.official_gate_entry_ref) {
         return err(crate::dataman_checks::lookalike_error("officialGateEntryRef"));
     }
+    let existing_visit = sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM receiving_visits WHERE official_gate_entry_ref = $1",
+    )
+    .bind(&input.official_gate_entry_ref)
+    .fetch_optional(&state.pool)
+    .await;
+    match existing_visit {
+        Ok(Some(id)) => {
+            return err(ApiError::new(
+                "DUPLICATE_CANDIDATE",
+                "This Gate Entry No. already has a visit. Open the existing visit instead.",
+                409,
+            )
+            .with_meta(json!({ "existingId": id })));
+        }
+        Ok(None) => {}
+        Err(_) => return err(accounting_database_error()),
+    }
     let gate_lookup = dataman_gate_prefill(&state, &input.official_gate_entry_ref).await;
     let checked = match crate::dataman_checks::gate_entry_check(&input.official_gate_entry_ref, gate_lookup) {
         Ok(found) => found,
@@ -1397,7 +1415,7 @@ pub async fn create_visit(
         if discovery.is_err() { return err(accounting_database_error()); }
     }
 
-    // Insert first so a concurrent sync or gate confirmation cannot create a second visit.
+    // The unique constraint is the final guard against a concurrent visit insert.
     let new_id = Uuid::now_v7();
     let result = sqlx::query(
         "INSERT INTO receiving_visits (
@@ -1413,47 +1431,19 @@ pub async fn create_visit(
     let (row, action, detail) = match result {
         Ok(Some(row)) => (row, "created", None),
         Ok(None) => {
-            let existing = sqlx::query("SELECT id, created_by, vehicle_number, exit_status FROM receiving_visits WHERE official_gate_entry_ref = $1 FOR UPDATE")
-                .bind(&input.official_gate_entry_ref).fetch_one(&mut *tx).await;
-            let Ok(existing) = existing else { return err(accounting_database_error()) };
-            let id: Uuid = existing.get("id");
-            // R4-G3: confirming a DataMan truck must be for the same vehicle, and only while it is still inside.
-            let plate = |v: &str| v.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_ascii_uppercase();
-            let imported_vehicle: String = existing.try_get::<Option<String>, _>("vehicle_number").ok().flatten().unwrap_or_default();
-            if existing.get::<String, _>("created_by") == "erp_automation" {
-                if !plate(&imported_vehicle).is_empty() && plate(&imported_vehicle) != plate(vehicle) {
-                    return err(ApiError::new("DUPLICATE_CANDIDATE",
-                        "This Gate Entry No. belongs to a different vehicle in DataMan. Check the number and try again.", 409)
-                        .with_meta(json!({ "existingId": id })));
-                }
-                if existing.get::<String, _>("exit_status") != "on_premises" {
-                    return err(ApiError::new("DUPLICATE_CANDIDATE", "This truck has already left. It cannot be gate-confirmed again.", 409)
-                        .with_meta(json!({ "existingId": id })));
-                }
-            }
-            let confirmed = sqlx::query_scalar::<_, bool>(
-                "SELECT EXISTS (SELECT 1 FROM timeline_events WHERE visit_id = $1 AND action = 'gate_confirmed')",
-            ).bind(id).fetch_one(&mut *tx).await;
-            let Ok(confirmed) = confirmed else { return err(accounting_database_error()) };
-            if existing.get::<String, _>("created_by") != "erp_automation" || confirmed {
-                return err(ApiError::new("DUPLICATE_CANDIDATE", "Possible duplicate: this Gate Entry No. already exists.", 409)
-                    .with_meta(json!({ "existingId": id })));
-            }
-            let updated = sqlx::query(
-                "UPDATE receiving_visits SET
-                    vehicle_number = $1, supplier_display_name = $2,
-                    material_display_name = CASE WHEN BTRIM(material_display_name) = '' THEN $3 ELSE material_display_name END,
-                    challan_ref = COALESCE(challan_ref, $4), po_ref = COALESCE(po_ref, $5),
-                    arrived_at = COALESCE(arrived_at, $6), gross_weight_value = COALESCE(gross_weight_value, $7),
-                    notes = COALESCE($8, CASE WHEN notes LIKE 'Auto-populated from DataMan%' THEN NULL ELSE notes END),
-                    updated_at = NOW(), version = version + 1
-                 WHERE id = $9 RETURNING *",
+            let existing_id = sqlx::query_scalar::<_, Uuid>(
+                "SELECT id FROM receiving_visits WHERE official_gate_entry_ref = $1",
             )
-            .bind(vehicle).bind(input.supplier_display_name.trim()).bind(input.material_display_name.trim())
-            .bind(&input.challan_ref).bind(&input.po_ref).bind(arrived_at)
-            .bind(&gross).bind(&input.notes).bind(id).fetch_one(&mut *tx).await;
-            let Ok(updated) = updated else { return err(accounting_database_error()) };
-            (updated, "gate_confirmed", Some("Confirmed from DataMan gate entry; sent to QC"))
+            .bind(&input.official_gate_entry_ref)
+            .fetch_optional(&mut *tx)
+            .await;
+            let Ok(Some(id)) = existing_id else { return err(accounting_database_error()) };
+            return err(ApiError::new(
+                "DUPLICATE_CANDIDATE",
+                "This Gate Entry No. already has a visit. Open the existing visit instead.",
+                409,
+            )
+            .with_meta(json!({ "existingId": id })));
         }
         Err(error) => {
             tracing::error!(%error, "Gate entry could not be recorded");

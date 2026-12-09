@@ -439,7 +439,7 @@ function SavedConfirmation({ visit, onAnother }: { visit: ReceivingVisit; onAnot
 }
 
 function DataManPicker({ entries, selected, picking, onPick }: { entries: DataManGateEntry[]; selected: string; picking: string | null; onPick: (e: DataManGateEntry) => void }) {
-  const open = entries.filter((e) => !e.gateConfirmed);
+  const open = entries.filter((e) => !e.visitId);
   if (!open.length) return <Note>No new DataMan gate entries in the last 7 days. Make the gate entry in DataMan; it appears here within a minute.</Note>;
   return (
     <ul className="flex max-h-[420px] flex-col gap-2 overflow-y-auto" aria-label="DataMan gate entries">
