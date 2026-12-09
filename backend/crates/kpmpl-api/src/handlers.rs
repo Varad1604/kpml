@@ -2269,6 +2269,9 @@ pub async fn record_tare(
     if tare.0 == 0 {
         return err(accounting_field_error("value", "Tare must be greater than zero."));
     }
+    if tare.0 > 100_000_000 {
+        return err(accounting_field_error("value", "Tare must be at most 100,000 kg."));
+    }
     let gross_unit: Option<String> = visit.get("gross_weight_unit");
     if gross_unit.as_deref().is_some_and(|unit| unit != "kg") {
         return err(gate_rule("Correct the gross weight to kilograms before recording tare."));

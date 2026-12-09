@@ -141,7 +141,7 @@ function TareWizard({ v, onSaved, onReload, go }: JobProps) {
   const [errs, setErrs] = useState<{ value?: string; correctionReason?: string }>({});
   const [done, setDone] = useState<string | null>(null);
   const w = useWrite();
-  const parsed = parseDecimalInput(raw, { maxDecimals: 3, label: 'empty truck weight' });
+  const parsed = parseDecimalInput(raw, { maxDecimals: 3, label: 'empty truck weight', max: 100_000 });
   const net = parsed.ok ? deriveNet(v.grossWeight, { value: parsed.value, unit: 'kg' }) : null;
 
   if (v.exitStatus === 'exited' && !done) return <Alert tone="warning" title="Locked">The truck has left, so the weights are locked.</Alert>;

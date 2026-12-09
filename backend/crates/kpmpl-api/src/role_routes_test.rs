@@ -479,6 +479,17 @@ async fn audited_write_role_matrix(pool: PgPool) -> Result<(), Box<dyn std::erro
                         .await
                 }
             };
+            let over_tare_limit = weigh(
+                json!({"kind": "tare", "value": "100001", "unit": "kg"}),
+                version_of(&pool, visit_id, false).await?,
+            )
+            .await;
+            over_tare_limit.assert_status(StatusCode::UNPROCESSABLE_ENTITY);
+            assert!(
+                over_tare_limit.text().contains("100,000 kg"),
+                "{}",
+                over_tare_limit.text()
+            );
             let gross = weigh(json!({"kind": "gross", "value": "9000", "unit": "kg"}), version_of(&pool, visit_id, false).await?).await;
             gross.assert_status(StatusCode::UNPROCESSABLE_ENTITY);
             assert!(gross.text().contains("tare"), "{}", gross.text());
