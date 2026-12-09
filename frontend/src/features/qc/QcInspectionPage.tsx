@@ -9,6 +9,7 @@ import { parseDecimalInput } from '../../domain/decimal';
 import { deriveNet, formatDecimal } from '../../domain/decimal';
 import type { Measurement, QcDecisionOutcome, QcInspection, ReceivingVisit } from '../../domain/types';
 import { newIdempotencyKey } from '../../lib/format';
+import { readWorkflowDraft, removeWorkflowDraft, workflowDraftKey, writeWorkflowDraft } from '../../lib/workflowDrafts';
 import { Button, ButtonLink } from '../../components/ui/Button';
 import { DecimalUnitField, TextAreaField } from '../../components/ui/Field';
 import { Card, PageHeader, ReadOnlyItem, kvGrid } from '../../components/ui/Layout';
@@ -48,6 +49,7 @@ type Notice = 'draft' | 'submitted' | `decided:${QcDecisionOutcome}` | null;
 import { useQcLimits, isAboveLimit } from './qcLimits';
 
 interface FormVals { moisture: string; impurity: string; remarks: string; revisionReason: string }
+interface QcDraft { vals: FormVals; step: number }
 
 function InspectionForm({ visit, inspection, onSaved, notice, setNotice }: {
   visit: ReceivingVisit; inspection: QcInspection | null; onSaved: () => void; notice: Notice; setNotice: (n: Notice) => void;
@@ -100,6 +102,17 @@ function InspectionForm({ visit, inspection, onSaved, notice, setNotice }: {
   const alertRef = useRef<HTMLDivElement>(null);
 
   const dirty = JSON.stringify(vals) !== JSON.stringify(initial);
+  const draftKey = user ? workflowDraftKey(user.id, 'qc', visit.id) : null;
+  const [restoreDraft, setRestoreDraft] = useState<QcDraft | null>(null);
+  const [draftReady, setDraftReady] = useState(false);
+  useEffect(() => {
+    if (!draftKey) return;
+    const stored = readWorkflowDraft<QcDraft>(draftKey);
+    if (stored && stored.vals && Number.isInteger(stored.step) && stored.step >= 0 && stored.step <= 2) {
+      setRestoreDraft(stored);
+    }
+    setDraftReady(true);
+  }, [draftKey]);
 
   const set = (k: keyof FormVals) => (e: { target: { value: string } }) => {
     setVals((v) => ({ ...v, [k]: e.target.value }));
@@ -144,6 +157,7 @@ function InspectionForm({ visit, inspection, onSaved, notice, setNotice }: {
       await api.submitQc(visit.id, { measurements, remarks: vals.remarks, revisionReason: isResubmission ? vals.revisionReason : undefined, intent },
         { idempotencyKey: idem.current, expectedVersion: visit.version });
       idem.current = newIdempotencyKey();
+      if (intent === 'submit' && draftKey) removeWorkflowDraft(draftKey);
       setNotice(intent === 'submit' ? 'submitted' : 'draft');
       notifyQcChange();
       onSaved();
@@ -158,6 +172,11 @@ function InspectionForm({ visit, inspection, onSaved, notice, setNotice }: {
   }
 
   const [step, setStep] = useState(0);
+  useEffect(() => {
+    if (!draftKey || !draftReady || restoreDraft || !editable || busy || notice) return;
+    if (JSON.stringify(vals) === JSON.stringify(initial) && step === 0) return;
+    writeWorkflowDraft(draftKey, { vals, step } satisfies QcDraft);
+  }, [draftKey, draftReady, restoreDraft, editable, busy, notice, vals, initial, step]);
   const revNo = (inspection?.revisions.filter((r) => r.state === 'submitted').length ?? 0) + 1;
   const STEPS = ['Readings', 'Remarks', 'Check and confirm'];
 
@@ -239,6 +258,20 @@ function InspectionForm({ visit, inspection, onSaved, notice, setNotice }: {
         ) : editable ? (
           <div>
             <StepIndicator steps={STEPS} current={step} />
+            {restoreDraft && <Alert tone="info" title="Saved QC draft found" className="mb-5">
+              <p>Restore the unfinished readings and notes saved for this truck?</p>
+              <div className="mt-2 flex gap-2">
+                <Button size="sm" onClick={() => {
+                  setVals(restoreDraft.vals);
+                  setStep(restoreDraft.step);
+                  setRestoreDraft(null);
+                }}>Restore draft</Button>
+                <Button size="sm" variant="secondary" onClick={() => {
+                  if (draftKey) removeWorkflowDraft(draftKey);
+                  setRestoreDraft(null);
+                }}>Discard draft</Button>
+              </div>
+            </Alert>}
             {notice === 'draft' && <Alert tone="success" title="Draft saved" className="mb-5">The Gate will not see these readings until you submit.</Alert>}
             <SafeForm onSubmit={onSubmit} noValidate>
               {step === 0 && (

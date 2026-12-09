@@ -84,7 +84,7 @@ export function ChangePasswordPage() {
         <Note>Never share your password. The administrator can reset it but cannot see it.</Note>
         <FormFooter>
           {forced
-            ? <Button type="button" variant="ghost" onClick={() => { void logout().then(() => navigate('/login', { replace: true })); }}>Sign out</Button>
+            ? <Button type="button" variant="ghost" onClick={() => { void logout().finally(() => navigate('/login', { replace: true })); }}>Sign out</Button>
             : <ButtonLink to={user ? landingPath(user) : '/'} variant="ghost">Cancel</ButtonLink>}
           <Button type="submit" loading={!!w.busy}>Change password</Button>
         </FormFooter>

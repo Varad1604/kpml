@@ -21,8 +21,12 @@ export function RequireAuth() {
 export function RequireCap({ cap, children }: { cap: Capability | Capability[]; children: React.ReactNode }) {
   const { user } = useAuth();
   const caps = Array.isArray(cap) ? cap : [cap];
-  if (cap === 'overview.view' && !can(user, cap)) return <h1>You don't have access</h1>;
-  if (!caps.some(c => can(user, c))) return <Navigate to="/home" replace />;
+  if (!caps.some(c => can(user, c))) {
+    return <div role="alert" className="rounded-xl border border-rule bg-surface p-6">
+      <h1 className="text-xl font-semibold text-ink">You don't have access</h1>
+      <p className="mt-2 text-muted">Your role does not have permission to open this page.</p>
+    </div>;
+  }
   return <>{children}</>;
 }
 export function HomeRedirect() {

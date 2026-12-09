@@ -1,16 +1,18 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { NewReceivingPage } from './NewReceivingPage';
+import { user } from '../../test/fixtures081';
 
-vi.mock('../../auth/AuthContext', () => ({ useAuth: () => ({ user: null }) }));
+const auth = vi.hoisted(() => ({ current: null as { id: string } | null }));
+vi.mock('../../auth/AuthContext', () => ({ useAuth: () => ({ user: auth.current }) }));
 const suppliers = Array.from({ length: 610 }, (_, i) => 'QA-R63-Supplier-' + i);
 vi.mock('../../api', () => ({ api: {
   getReferenceData: async () => ({ suppliers, materials: ['QA-R63-Kraft'] }),
   createVisit: async (values: object) => ({ ...values, id: 'QA-R63-visit', createdAt: new Date().toISOString() }),
 } }));
-afterEach(() => { cleanup(); vi.useRealTimers(); });
+afterEach(() => { cleanup(); vi.useRealTimers(); localStorage.clear(); auth.current = null; });
 
 async function openLoadStep() {
   window.scrollTo = vi.fn();
@@ -29,6 +31,52 @@ function localDateTimeInput(date: Date) {
 
 it('starts with an empty material when the master has no default', async () => {
   expect((await openLoadStep() as HTMLInputElement).value).toBe('');
+});
+
+it('keeps Step 1 edits when returning from the Load step', async () => {
+  window.scrollTo = vi.fn();
+  render(<RouterProvider router={createMemoryRouter([{ path: '/', element: <NewReceivingPage /> }])} />);
+  const gate = screen.getByLabelText(/Gate Entry No/);
+  fireEvent.change(gate, { target: { value: 'QA-R64-back-gate' } });
+  fireEvent.change(screen.getByLabelText(/Vehicle No/), { target: { value: 'QA-R64-BACK' } });
+  fireEvent.click(screen.getByText('Next'));
+  await screen.findByRole('combobox', { name: /^Material/ });
+  fireEvent.click(screen.getByRole('button', { name: /^Back$/ }));
+
+  expect((screen.getByLabelText(/Gate Entry No/) as HTMLInputElement).value).toBe('QA-R64-back-gate');
+  expect((screen.getByLabelText(/Vehicle No/) as HTMLInputElement).value).toBe('QA-R64-BACK');
+});
+
+it('offers a user-scoped receiving draft after the page is reopened', async () => {
+  auth.current = user(['gate']);
+  window.scrollTo = vi.fn();
+  const router = () => createMemoryRouter([{ path: '/', element: <NewReceivingPage /> }]);
+  const first = router();
+  render(<RouterProvider router={first} />);
+  fireEvent.change(screen.getByLabelText(/Gate Entry No/), { target: { value: 'QA-R64-draft-gate' } });
+  fireEvent.change(screen.getByLabelText(/Vehicle No/), { target: { value: 'QA-R64-DRAFT' } });
+  fireEvent.click(screen.getByText('Next'));
+  const supplier = await screen.findByRole('combobox', { name: /^Supplier/ });
+  fireEvent.change(supplier, { target: { value: 'QA-R63-Supplier-0' } });
+  fireEvent.focus(supplier);
+  fireEvent.click(await screen.findByRole('option', { name: 'QA-R63-Supplier-0' }));
+  const material = screen.getByRole('combobox', { name: /^Material/ });
+  fireEvent.focus(material);
+  fireEvent.click(screen.getByRole('option', { name: 'QA-R63-Kraft' }));
+  await waitFor(() => expect(localStorage.length).toBeGreaterThan(0));
+  cleanup();
+
+  render(<RouterProvider router={router()} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Restore draft' }));
+  expect((await screen.findByRole('combobox', { name: /^Supplier/ }) as HTMLInputElement).value).toBe('QA-R63-Supplier-0');
+  expect((screen.getByRole('combobox', { name: /^Material/ }) as HTMLInputElement).value).toBe('QA-R63-Kraft');
+  fireEvent.click(screen.getByText('Next'));
+  fireEvent.change(screen.getByLabelText(/Loaded truck weight/), { target: { value: '12000' } });
+  fireEvent.change(screen.getByLabelText(/Reason for manual entry/), { target: { value: 'QA receiving reason.' } });
+  fireEvent.click(screen.getByText('Next'));
+  fireEvent.click(screen.getByText('Save and send to QC'));
+  expect(await screen.findByText('Saved and sent to QC')).toBeTruthy();
+  expect(localStorage.length).toBe(0);
 });
 
 it('allows arrival times within 10 minutes of the current time', async () => {

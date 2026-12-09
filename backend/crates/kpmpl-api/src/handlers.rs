@@ -192,7 +192,7 @@ pub(crate) fn visit_sort_order(sort: &str) -> &'static str {
         "vehicle" | "plate" => "vehicle_number ASC, id ASC",
         "supplier" => "LOWER(supplier_display_name) ASC, id ASC",
         "supplierDesc" => "LOWER(supplier_display_name) DESC, id DESC",
-        _ => "COALESCE(arrived_at, created_at) DESC, id DESC",
+        _ => "COALESCE(arrived_at, created_at) DESC, official_gate_entry_ref ASC",
     }
 }
 
@@ -937,7 +937,9 @@ pub async fn list_visits(
     // bulk import is the same minute for years of trucks.
     let mut order = "created_at DESC".to_string();
     if let Some(days) = q.since_days.filter(|days| *days > 0) {
-        conditions.push(format!("COALESCE(arrived_at, created_at) >= NOW() - INTERVAL '{} days'", days.min(3650)));
+        conditions.push(format!("COALESCE(arrived_at, created_at) >= ${param_idx}::timestamptz"));
+        params.push(ist_window_start(chrono::Utc::now(), days.min(3650)).to_rfc3339());
+        param_idx += 1;
         order = "COALESCE(arrived_at, created_at) DESC".to_string();
     }
     // Round 6.2 (check 18 / U2): optional sort from a fixed allow-list (validated in
@@ -2183,6 +2185,14 @@ const GRN_PENDING_PREDICATE: &str = "qc_status IN ('accepted', 'accepted_with_de
     AND (exit_status = 'exited' OR NULLIF(BTRIM(tare_weight_value), '') IS NOT NULL)";
 const WORKLIST_DAYS: i64 = 7;
 
+fn ist_window_start(now: chrono::DateTime<chrono::Utc>, days: i64) -> chrono::DateTime<chrono::Utc> {
+    let ist = chrono::FixedOffset::east_opt(5 * 3600 + 30 * 60).expect("valid offset");
+    let first_day = now.with_timezone(&ist).date_naive()
+        - chrono::Duration::days(days.saturating_sub(1));
+    first_day.and_hms_opt(0, 0, 0).expect("midnight exists")
+        .and_local_timezone(ist).single().expect("IST has no daylight saving").to_utc()
+}
+
 /// GET /receiving-visits/counts?days=7 — the Gate work lists as numbers, for the Home cards.
 /// Counted over trucks that arrived in the last `days` days only: the sync engine holds years
 /// of DataMan gate entries that never got a gate-out entry, and as "work" they added up to
@@ -2204,10 +2214,9 @@ pub async fn visit_counts(
         Err(message) => return bad_query(message),
     };
     // Start of today in the plant's time zone (IST) — the same day the app's screens use.
-    let ist = chrono::FixedOffset::east_opt(5 * 3600 + 30 * 60).expect("valid offset");
-    let now_ist = chrono::Utc::now().with_timezone(&ist);
-    let midnight = now_ist.date_naive().and_hms_opt(0, 0, 0).expect("midnight exists");
-    let today_start = midnight.and_local_timezone(ist).single().expect("IST has no daylight saving").to_utc();
+    let now = chrono::Utc::now();
+    let today_start = ist_window_start(now, 1);
+    let window_start = ist_window_start(now, days);
     // Same groups as the Tare / Exit / GRN list, so a badge always matches its list.
     let counts = sqlx::query(&format!(
         "SELECT
@@ -2219,9 +2228,10 @@ pub async fn visit_counts(
             COUNT(*) FILTER (WHERE exit_status = 'exited' AND (qc_status = 'rejected'
                                OR (grn_status = 'reference_recorded' AND NULLIF(BTRIM(official_grn_ref), '') IS NOT NULL))) AS done
          FROM receiving_visits
-         WHERE COALESCE(arrived_at, created_at) >= NOW() - INTERVAL '{days} days'"
+         WHERE COALESCE(arrived_at, created_at) >= $2"
     ))
     .bind(today_start)
+    .bind(window_start)
     .fetch_one(&state.pool)
     .await;
     match counts {
@@ -3470,6 +3480,7 @@ pub async fn get_overview(
     if !overview_allowed(&user, &state) {
         return err(forbidden());
     }
+    let worklist_start = ist_window_start(chrono::Utc::now(), WORKLIST_DAYS);
 
     let total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM receiving_visits").fetch_one(&state.pool).await.unwrap_or(0);
     let today: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM receiving_visits WHERE DATE(arrived_at) = CURRENT_DATE").fetch_one(&state.pool).await.unwrap_or(0);
@@ -3477,8 +3488,8 @@ pub async fn get_overview(
 
     let awaiting_inspection: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM receiving_visits v
         WHERE {QC_QUEUE_VISIT_FILTER} AND {QC_WAITING_PREDICATE}
-          AND COALESCE(v.arrived_at, v.created_at) >= NOW() - INTERVAL '{WORKLIST_DAYS} days'"))
-        .fetch_one(&state.pool).await.unwrap_or(0);
+          AND COALESCE(v.arrived_at, v.created_at) >= $1"))
+        .bind(worklist_start).fetch_one(&state.pool).await.unwrap_or(0);
     let in_progress: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM receiving_visits WHERE qc_status = 'in_progress'").fetch_one(&state.pool).await.unwrap_or(0);
     let returned: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM receiving_visits WHERE qc_status = 'returned'").fetch_one(&state.pool).await.unwrap_or(0);
     let awaiting_review: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM receiving_visits WHERE qc_status = 'submitted'").fetch_one(&state.pool).await.unwrap_or(0);
@@ -3486,17 +3497,17 @@ pub async fn get_overview(
 
     let needs_tare: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM receiving_visits
         WHERE {TARE_PENDING_PREDICATE}
-          AND COALESCE(arrived_at, created_at) >= NOW() - INTERVAL '{WORKLIST_DAYS} days'"))
-        .fetch_one(&state.pool).await.unwrap_or(0);
+          AND COALESCE(arrived_at, created_at) >= $1"))
+        .bind(worklist_start).fetch_one(&state.pool).await.unwrap_or(0);
     let ready_to_exit: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM receiving_visits
         WHERE {EXIT_READY_PREDICATE}
-          AND COALESCE(arrived_at, created_at) >= NOW() - INTERVAL '{WORKLIST_DAYS} days'"))
-        .fetch_one(&state.pool).await.unwrap_or(0);
+          AND COALESCE(arrived_at, created_at) >= $1"))
+        .bind(worklist_start).fetch_one(&state.pool).await.unwrap_or(0);
     let exited_today: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM receiving_visits WHERE exit_status = 'exited' AND DATE(physical_exit_at) = CURRENT_DATE").fetch_one(&state.pool).await.unwrap_or(0);
     let grn_pending: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM receiving_visits
         WHERE {GRN_PENDING_PREDICATE}
-          AND COALESCE(arrived_at, created_at) >= NOW() - INTERVAL '{WORKLIST_DAYS} days'"))
-        .fetch_one(&state.pool).await.unwrap_or(0);
+          AND COALESCE(arrived_at, created_at) >= $1"))
+        .bind(worklist_start).fetch_one(&state.pool).await.unwrap_or(0);
 
     let draft: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM document_packages WHERE status = 'draft'").fetch_one(&state.pool).await.unwrap_or(0);
     let with_ho: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM document_packages WHERE status IN ('submitted_to_ho', 'under_ho_review')").fetch_one(&state.pool).await.unwrap_or(0);
@@ -3512,8 +3523,9 @@ pub async fn get_overview(
 
     let oldest_awaiting_qc = sqlx::query(&format!("SELECT * FROM receiving_visits v
         WHERE {QC_QUEUE_VISIT_FILTER} AND {QC_WAITING_PREDICATE}
-          AND COALESCE(v.arrived_at, v.created_at) >= NOW() - INTERVAL '{WORKLIST_DAYS} days'
+          AND COALESCE(v.arrived_at, v.created_at) >= $1
         ORDER BY COALESCE(v.arrived_at, v.created_at) ASC LIMIT 5"))
+        .bind(worklist_start)
         .fetch_all(&state.pool).await.unwrap_or_default().iter().filter_map(row_to_visit).collect();
     let longest_on_premises = sqlx::query("SELECT * FROM receiving_visits WHERE exit_status = 'on_premises' ORDER BY arrived_at ASC LIMIT 5")
         .fetch_all(&state.pool)
@@ -3524,8 +3536,9 @@ pub async fn get_overview(
         .collect();
     let grn_pending_list = sqlx::query(&format!("SELECT * FROM receiving_visits
         WHERE {GRN_PENDING_PREDICATE}
-          AND COALESCE(arrived_at, created_at) >= NOW() - INTERVAL '{WORKLIST_DAYS} days'
+          AND COALESCE(arrived_at, created_at) >= $1
         ORDER BY COALESCE(arrived_at, created_at) ASC LIMIT 5"))
+        .bind(worklist_start)
         .fetch_all(&state.pool)
         .await
         .unwrap_or_default()
@@ -4457,11 +4470,21 @@ mod finding_tests {
     }
 
     #[test]
+    fn receiving_date_windows_use_ist_calendar_midnight() {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-09T01:00:00Z").unwrap().to_utc();
+        let today = chrono::DateTime::parse_from_rfc3339("2026-12-08T18:30:00Z").unwrap().to_utc();
+        let week = chrono::DateTime::parse_from_rfc3339("2026-12-02T18:30:00Z").unwrap().to_utc();
+        assert_eq!(ist_window_start(now, 1), today);
+        assert_eq!(ist_window_start(now, 7), week);
+    }
+
+    #[test]
     fn visit_sort_is_allow_listed() {
         // Round 6.2 check 18: only fixed sort keys; anything else is a 400.
         let mut q = VisitListQuery { search: None, exit_status: None, grn_status: None, page: None, page_size: None, since_days: None, sort: Some("supplier".into()) };
         assert!(check_visit_list_query(&q, &[]).is_ok());
         assert_eq!(visit_sort_order("oldest"), "COALESCE(arrived_at, created_at) ASC, id ASC");
+        assert_eq!(visit_sort_order("newest"), "COALESCE(arrived_at, created_at) DESC, official_gate_entry_ref ASC");
         q.sort = Some("created_at; DROP TABLE x".into());
         assert!(check_visit_list_query(&q, &[]).is_err());
         q.sort = None;

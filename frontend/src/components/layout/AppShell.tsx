@@ -88,7 +88,9 @@ export function AppShell() {
   const roles = user?.roles.map((r) => roleLabel[r]).join(', ');
   const isAdmin = !!user?.roles.includes('admin');
   const atHome = loc.pathname === '/home';
-  const signOut = async () => { await logout(); navigate('/login'); };
+  const signOut = async () => {
+    try { await logout(); } finally { navigate('/login', { replace: true }); }
+  };
 
   return (
     <div className="flex min-h-dvh flex-col bg-paper">

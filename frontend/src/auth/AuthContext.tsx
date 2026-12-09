@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { api } from '../api';
 import type { User } from '../domain/types';
+import { clearWorkflowDrafts } from '../lib/workflowDrafts';
 import { onSessionExpired } from './sessionEvents';
 
 interface AuthCtx {
@@ -63,9 +64,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return me;
   }, []);
   const logout = useCallback(async () => {
-    await api.logout().catch(() => undefined);
     setSessionExpired(false);
     setUser(null);
+    clearWorkflowDrafts();
+    await api.logout().catch(() => undefined);
   }, []);
   const refresh = useCallback(async () => {
     const me = await api.me();

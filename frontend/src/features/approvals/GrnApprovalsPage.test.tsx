@@ -34,7 +34,7 @@ it.each(['gate_doc_authority', 'ho'] as const)('%s can open the GRN approvals qu
 
 it('keeps the GRN approvals route and navigation hidden from roles without the decision capability', async () => {
   renderRoute('gate');
-  expect(await screen.findByRole('heading', { name: 'Home' })).toBeTruthy();
+  expect(await screen.findByRole('heading', { name: "You don't have access" })).toBeTruthy();
   expect(listGrnReplacementApprovals).not.toHaveBeenCalled();
   expect(navItems.find((item) => item.to === '/approvals/grn-replacements')?.caps).toEqual(['erp.plant_head_approval']);
 });

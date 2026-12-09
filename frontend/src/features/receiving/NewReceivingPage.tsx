@@ -11,6 +11,7 @@ import { parseDecimalInput } from '../../domain/decimal';
 import type { CreateReceivingVisitInput, ReceivingVisit } from '../../domain/types';
 import { formatDecimal } from '../../domain/decimal';
 import { formatDateTime, newIdempotencyKey } from '../../lib/format';
+import { readWorkflowDraft, removeWorkflowDraft, workflowDraftKey, writeWorkflowDraft } from '../../lib/workflowDrafts';
 import { config } from '../../config';
 import { Button, ButtonLink } from '../../components/ui/Button';
 import { DecimalUnitField, TextAreaField, TextField } from '../../components/ui/Field';
@@ -38,6 +39,15 @@ const empty: FormValues = {
   materialDisplayName: '', challanRef: '', poRef: '', gross: '', notes: '',
 };
 type Errors = Partial<Record<keyof FormValues, string>>;
+interface ReceivingDraft {
+  values: FormValues;
+  step: number;
+  locked: Partial<Record<keyof FormValues, boolean>>;
+  manual: (keyof FormValues)[];
+  manualReason: string;
+  manualEntry: boolean;
+  supplierIsCode: boolean;
+}
 
 /** Client-side guidance only; the backend re-validates everything. */
 function validate(v: FormValues): { errors: Errors; payload?: CreateReceivingVisitInput } {
@@ -90,6 +100,18 @@ export function NewReceivingPage() {
   const [serverError, setServerError] = useState<ApiError | null>(null);
   const [saved, setSaved] = useState<ReceivingVisit | null>(null);
   const idemKey = useRef(newIdempotencyKey());
+  const { user } = useAuth();
+  const draftKey = user ? workflowDraftKey(user.id, 'receiving') : null;
+  const [restoreDraft, setRestoreDraft] = useState<ReceivingDraft | null>(null);
+  const [draftReady, setDraftReady] = useState(false);
+  useEffect(() => {
+    if (!draftKey) return;
+    const stored = readWorkflowDraft<ReceivingDraft>(draftKey);
+    if (stored && stored.values && Number.isInteger(stored.step) && stored.step >= 0 && stored.step < STEPS.length) {
+      setRestoreDraft(stored);
+    }
+    setDraftReady(true);
+  }, [draftKey]);
 
   const ref = useAsync(() => api.getReferenceData(), []);
   // Zero typing: the truck is picked from DataMan and every field is filled from it.
@@ -109,7 +131,6 @@ export function NewReceivingPage() {
   const manualRef = useRef(manual); manualRef.current = manual;
   const [manualReason, setManualReason] = useState('');
   // S7-1: a supervisor may allow a second open visit for the same plate, with a reason.
-  const { user } = useAuth();
   const [plateOverride, setPlateOverride] = useState('');
   // Round 10 R10-1: a supervisor may accept a vehicle number that is not in Indian format, with a reason.
   const [plateFormatAsked, setPlateFormatAsked] = useState(false);
@@ -217,6 +238,22 @@ export function NewReceivingPage() {
 
   const dirty = useMemo(() => !saved && !picking && JSON.stringify(values) !== JSON.stringify(empty), [values, saved, picking]);
   useEffect(() => {
+    if (!draftKey || !draftReady || restoreDraft || saved || picking) return;
+    if (JSON.stringify(values) === JSON.stringify(empty) && step === 0 && manual.size === 0) return;
+    writeWorkflowDraft(draftKey, { values, step, locked, manual: [...manual], manualReason, manualEntry, supplierIsCode } satisfies ReceivingDraft);
+  }, [draftKey, draftReady, restoreDraft, saved, picking, values, step, locked, manual, manualReason, manualEntry, supplierIsCode]);
+
+  function applyDraft(draft: ReceivingDraft) {
+    setValues(draft.values);
+    setStep(draft.step);
+    setLocked(draft.locked);
+    setManual(new Set(draft.manual));
+    setManualReason(draft.manualReason);
+    setManualEntry(draft.manualEntry);
+    setSupplierIsCode(draft.supplierIsCode);
+    setRestoreDraft(null);
+  }
+  useEffect(() => {
     const h = (e: BeforeUnloadEvent) => { if (dirty) e.preventDefault(); };
     window.addEventListener('beforeunload', h);
     return () => window.removeEventListener('beforeunload', h);
@@ -287,6 +324,7 @@ export function NewReceivingPage() {
     setSubmitting(true);
     try {
       const v = await api.createVisit(payload, { idempotencyKey: idemKey.current });
+      if (draftKey) removeWorkflowDraft(draftKey);
       setSaved(v);
       window.scrollTo({ top: 0 });
     } catch (err) {
@@ -308,6 +346,7 @@ export function NewReceivingPage() {
   }
 
   function startAnother() {
+    if (draftKey) removeWorkflowDraft(draftKey);
     setValues(empty); setErrors({}); setServerError(null); setSaved(null); setStep(0); setLocked({});
     dmList.reload();
     idemKey.current = newIdempotencyKey();
@@ -321,6 +360,16 @@ export function NewReceivingPage() {
     <div className="mx-auto max-w-3xl">
       <PageHeader back="/home" title="New Receiving" crumbs={[{ label: 'Home', to: '/home' }, { label: 'New truck' }]}
         description={dmLive ? 'Pick the truck from DataMan. Everything is filled in for you.' : 'Make the gate entry in DataMan first, then copy its number here.'} />
+      {restoreDraft && <Alert tone="info" title="Saved local draft found" className="mb-5">
+        <p>Restore the unfinished New Receiving form from this browser?</p>
+        <div className="mt-2 flex gap-2">
+          <Button size="sm" onClick={() => applyDraft(restoreDraft)}>Restore draft</Button>
+          <Button size="sm" variant="secondary" onClick={() => {
+            if (draftKey) removeWorkflowDraft(draftKey);
+            setRestoreDraft(null);
+          }}>Discard draft</Button>
+        </div>
+      </Alert>}
       <UnsavedChangesGuard when={dirty && !submitting} message="The entries on this form have not been saved and will be lost." />
       <StepIndicator steps={STEPS} current={step} />
       <SafeForm onSubmit={onSubmit} noValidate>
