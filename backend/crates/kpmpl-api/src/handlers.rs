@@ -1371,8 +1371,9 @@ pub async fn create_visit(
             // V-4: manual entries must have arrived within the last 7 days.
             Ok(date) if !from_dataman && date < now - chrono::Duration::days(7) =>
                 return err(accounting_field_error("arrivedAt", "The arrival time must be within the last 7 days.")),
-            Ok(date) if date <= now + chrono::Duration::minutes(5) => Some(date),
-            _ => return err(accounting_field_error("arrivedAt", "Enter a valid arrival time that is not in the future.")),
+            Ok(date) if date <= now + chrono::Duration::minutes(10) => Some(date),
+            Ok(_) => return err(accounting_field_error("arrivedAt", "Arrival time cannot be more than 10 minutes in the future.")),
+            Err(_) => return err(accounting_field_error("arrivedAt", "Enter a valid arrival time.")),
         },
     };
     let gross = match kg_weight(&input.gross_weight.value) {

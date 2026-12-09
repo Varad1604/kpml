@@ -435,6 +435,24 @@ async fn audited_write_role_matrix(pool: PgPool) -> Result<(), Box<dyn std::erro
                 duplicate.json::<Value>()["error"]["meta"]["existingId"],
                 first.json::<Value>()["data"]["id"]
             );
+            let mut arrival_within_skew = input.clone();
+            arrival_within_skew["officialGateEntryRef"] = json!(format!("QA-R64-arrival-ok-{}", Uuid::now_v7()));
+            arrival_within_skew["vehicleNumber"] = json!("MH12AB3000");
+            arrival_within_skew["arrivedAt"] = json!((chrono::Utc::now() + chrono::Duration::minutes(9)).to_rfc3339());
+            submit(Uuid::now_v7().to_string(), arrival_within_skew)
+                .await
+                .assert_status(StatusCode::CREATED);
+            let mut arrival_over_skew = input.clone();
+            arrival_over_skew["officialGateEntryRef"] = json!(format!("QA-R64-arrival-over-{}", Uuid::now_v7()));
+            arrival_over_skew["vehicleNumber"] = json!("MH12AB4000");
+            arrival_over_skew["arrivedAt"] = json!((chrono::Utc::now() + chrono::Duration::minutes(11)).to_rfc3339());
+            let too_far_in_future = submit(Uuid::now_v7().to_string(), arrival_over_skew).await;
+            too_far_in_future.assert_status(StatusCode::UNPROCESSABLE_ENTITY);
+            assert!(
+                too_far_in_future.text().contains("10 minutes in the future"),
+                "{}",
+                too_far_in_future.text()
+            );
             let mut invalid = input;
             invalid["officialGateEntryRef"] = json!("QA incomplete gate form");
             invalid["grossWeight"]["unit"] = json!("t");

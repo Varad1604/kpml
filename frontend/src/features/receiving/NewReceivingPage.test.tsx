@@ -22,8 +22,39 @@ async function openLoadStep() {
   return screen.findByRole('combobox', { name: /^Material/ });
 }
 
+function localDateTimeInput(date: Date) {
+  const pad = (value: number) => String(value).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
 it('starts with an empty material when the master has no default', async () => {
   expect((await openLoadStep() as HTMLInputElement).value).toBe('');
+});
+
+it('allows arrival times within 10 minutes of the current time', async () => {
+  window.scrollTo = vi.fn();
+  render(<RouterProvider router={createMemoryRouter([{ path: '/', element: <NewReceivingPage /> }])} />);
+  fireEvent.change(screen.getByLabelText(/Gate Entry No/), { target: { value: 'QA-R64-arrival-skew-ok' } });
+  fireEvent.change(screen.getByLabelText(/Vehicle No/), { target: { value: 'QA-R64-TRUCK' } });
+  fireEvent.change(screen.getByLabelText(/Arrival time/), {
+    target: { value: localDateTimeInput(new Date(Date.now() + 9 * 60_000)) },
+  });
+  fireEvent.click(screen.getByText('Next'));
+
+  expect(await screen.findByRole('combobox', { name: /^Material/ })).toBeTruthy();
+});
+
+it('rejects arrival times more than 10 minutes in the future', async () => {
+  window.scrollTo = vi.fn();
+  render(<RouterProvider router={createMemoryRouter([{ path: '/', element: <NewReceivingPage /> }])} />);
+  fireEvent.change(screen.getByLabelText(/Gate Entry No/), { target: { value: 'QA-R64-arrival-skew-over' } });
+  fireEvent.change(screen.getByLabelText(/Vehicle No/), { target: { value: 'QA-R64-TRUCK' } });
+  fireEvent.change(screen.getByLabelText(/Arrival time/), {
+    target: { value: localDateTimeInput(new Date(Date.now() + 11 * 60_000)) },
+  });
+  fireEvent.click(screen.getByText('Next'));
+
+  expect(screen.getByText('Arrival time cannot be more than 10 minutes in the future.')).toBeTruthy();
 });
 
 it('selects from a large approved master and completes every wizard step', async () => {

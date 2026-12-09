@@ -49,7 +49,9 @@ function validate(v: FormValues): { errors: Errors; payload?: CreateReceivingVis
   if (!v.materialDisplayName.trim()) e.materialDisplayName = 'Enter the material.';
   const g = parseDecimalInput(v.gross, { maxDecimals: 3, label: 'loaded truck weight', max: 100000 });
   if (!g.ok) e.gross = g.message;
-  if (v.arrivedAt && new Date(v.arrivedAt).getTime() > Date.now() + 5 * 60000) e.arrivedAt = 'Arrival time cannot be in the future.';
+  if (v.arrivedAt && new Date(v.arrivedAt).getTime() > Date.now() + 10 * 60000) {
+    e.arrivedAt = 'Arrival time cannot be more than 10 minutes in the future.';
+  }
   if (Object.keys(e).length || !g.ok) return { errors: e };
   return {
     errors: {},
