@@ -74,7 +74,7 @@ export const roleLabels: Record<RoleCode, BiLabel> = {
   gate_doc_authority: { en: 'Gate Operator + Document Authority', mr: 'गेट ऑपरेटर + डॉक्युमेंट अथॉरिटी' },
   qc_manager: { en: "QC Manager", mr: "गुणवत्ता व्यवस्थापक" },
   plant_head: { en: "Plant Head", mr: "प्रकल्प प्रमुख" },
-  qc_reviewer: { en: 'QC Reviewer / Manager', mr: 'गुणवत्ता परीक्षक / व्यवस्थापक' },
+  qc_reviewer: { en: 'QC Reviewer', mr: 'गुणवत्ता परीक्षक' },
   qc: { en: 'QC Operator', mr: 'क्यूसी ऑपरेटर' },
   ho: { en: 'Head Office Accounts', mr: 'मुख्य कार्यालय लेखा' },
   accountant: { en: 'Accountant', mr: 'लेखापाल' },

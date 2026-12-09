@@ -31,6 +31,7 @@ describe('F-19: role and capability labels in English and Marathi', () => {
   it('every role has a distinct English label and a clean Marathi label', () => {
     const english = ALL_ROLES.map((r) => roleLabels[r].en);
     expect(new Set(english).size).toBe(ALL_ROLES.length);
+    expect(roleLabels.qc_reviewer.en).toBe('QC Reviewer');
     for (const r of ALL_ROLES) { expect(roleLabels[r].mr).toMatch(devanagari); expect(roleLabels[r].mr).not.toMatch(garbled); expect(roleLabel[r]).toContain(' / '); }
   });
   it('every capability label is bilingual and none is garbled', () => {
