@@ -1571,11 +1571,22 @@ async fn audited_write_role_matrix(pool: PgPool) -> Result<(), Box<dyn std::erro
     assert_eq!(health.get("lastSyncAt"), Some(&Value::Null));
     assert_eq!(health["database"], "ok");
     assert_eq!(health["documentStore"], "ok");
+    assert_eq!(health["status"], "degraded");
     for status in ["ok", "degraded", "down"] {
         sqlx::query("INSERT INTO dataman_cycle_health VALUES (true,$1,now())
             ON CONFLICT (singleton) DO UPDATE SET status=excluded.status").bind(status).execute(&pool).await?;
         let health = server.get("/api/v1/health").add_header("x-requested-with", "kpmpl-web").await.json::<Value>();
         assert_eq!(health["dataman"], status);
+        if status != "ok" {
+            assert_eq!(health["status"], "degraded");
+        } else if health["database"] == "ok"
+            && health["documentStore"] == "ok"
+            && health["virusScanner"] == "ok"
+        {
+            assert_eq!(health["status"], "ok");
+        } else {
+            assert_eq!(health["status"], "degraded");
+        }
         assert!(health["lastSyncAt"].as_str().is_some_and(|t| chrono::DateTime::parse_from_rfc3339(t).is_ok()));
     }
     tokio::fs::remove_dir(document_root).await?;

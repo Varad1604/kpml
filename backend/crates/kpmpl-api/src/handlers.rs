@@ -6217,6 +6217,14 @@ fn build_info() -> serde_json::Value {
     })
 }
 
+fn health_status(database_ok: bool, scanner: &str, document_store_ok: bool, dataman: &str) -> &'static str {
+    if database_ok && scanner == "ok" && document_store_ok && dataman == "ok" {
+        "ok"
+    } else {
+        "degraded"
+    }
+}
+
 /// GET /api/v1/health (R3-L4): no sign-in, no secrets. 200 when the database,
 /// the document store and the virus scanner (incl. its EICAR self-test) are
 /// all fine, 503 otherwise, so an uptime monitor can alert on it.
@@ -6228,14 +6236,15 @@ pub async fn health(State(state): State<Arc<AppState>>) -> Response {
         Err(_) => "down",
     };
     let docs = state.docs.ensure_ready().await.is_ok();
-    let healthy = db && scanner == "ok" && docs;
     let cycle = sqlx::query_as::<_, (String, chrono::DateTime<chrono::Utc>)>(
         "SELECT status, completed_at FROM dataman_cycle_health WHERE singleton"
     ).fetch_optional(&state.pool).await.ok().flatten();
+    let dataman = cycle.as_ref().map_or("down", |(status, _)| status.as_str());
+    let status = health_status(db, scanner, docs, dataman);
     let body = json!({
-        "dataman": cycle.as_ref().map_or("down", |(status, _)| status.as_str()),
+        "dataman": dataman,
         "lastSyncAt": cycle.as_ref().map(|(_, at)| at),
-        "status": if healthy { "ok" } else { "degraded" },
+        "status": status,
         "database": if db { "ok" } else { "down" },
         "virusScanner": scanner,
         "documentStore": if docs { "ok" } else { "down" },
@@ -6243,10 +6252,25 @@ pub async fn health(State(state): State<Arc<AppState>>) -> Response {
         "time": chrono::Utc::now(),
     });
     let mut response = axum::Json(body).into_response();
-    if !healthy {
+    if status != "ok" {
         *response.status_mut() = axum::http::StatusCode::SERVICE_UNAVAILABLE;
     }
     response
+}
+
+#[cfg(test)]
+mod health_status_tests {
+    use super::health_status;
+
+    #[test]
+    fn reports_degraded_when_any_health_dependency_is_unhealthy() {
+        assert_eq!(health_status(true, "ok", true, "ok"), "ok");
+        assert_eq!(health_status(true, "ok", true, "degraded"), "degraded");
+        assert_eq!(health_status(true, "ok", true, "down"), "degraded");
+        assert_eq!(health_status(false, "ok", true, "ok"), "degraded");
+        assert_eq!(health_status(true, "not_detecting", true, "ok"), "degraded");
+        assert_eq!(health_status(true, "ok", false, "ok"), "degraded");
+    }
 }
 
 #[cfg(test)]
