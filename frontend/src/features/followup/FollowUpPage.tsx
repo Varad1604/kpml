@@ -7,6 +7,7 @@ import { useAsync } from '../../hooks/useAsync';
 import { useWrite } from '../../hooks/useWrite';
 import { deriveNet, formatDecimal, parseDecimalInput } from '../../domain/decimal';
 import { canRecordExit, hasRecordedGrn, needsGrn, QC_ACCEPTED } from '../../domain/status';
+import { GRN_BEFORE_QC_LABEL, isGrnBeforeQc } from '../../domain/grnBeforeQc';
 import type { ReceivingVisit } from '../../domain/types';
 import { formatDateTime, fromIstInput, toIstInput } from '../../lib/format';
 import { Button, ButtonLink } from '../../components/ui/Button';
@@ -88,6 +89,7 @@ function JobTiles({ v, go }: { v: ReceivingVisit; go: (j: Job) => void }) {
   const exitReady = canRecordExit(v);
   const grnRecorded = hasRecordedGrn(v);
   const grnPending = needsGrn(v);
+  const grnBeforeQc = isGrnBeforeQc(v);
   const tiles: { job: Job; icon: typeof Scale; title: string; tone: UiTone; status: string; detail: ReactNode; button?: string; disabled?: boolean }[] = [
     { job: 'tare', icon: Scale, title: 'Weigh empty truck',
       tone: v.tareWeight ? 'done' : v.exitStatus === 'exited' ? 'neutral' : 'action', status: v.tareWeight ? 'Done' : 'To do',
@@ -95,8 +97,8 @@ function JobTiles({ v, go }: { v: ReceivingVisit; go: (j: Job) => void }) {
       button: v.exitStatus === 'exited' ? undefined : v.tareWeight ? 'Correct empty weight' : 'Weigh empty truck' },
     { job: 'grn', icon: Receipt, title: 'Enter GRN No.',
       tone: grnRecorded ? 'done' : grnPending ? 'action' : 'waiting', status: grnRecorded ? 'Done' : grnPending ? 'To do' : 'Not yet',
-      detail: v.officialGrnRef ? <>GRN No. <span className="font-mono">{v.officialGrnRef}</span></> : v.pendingGrnReplacement ? <>Official GRN <span className="font-mono">{v.pendingGrnReplacement.officialGrnRef}</span> waiting for approval</> : v.handwrittenGrnRef ? <>Official GRN pending · handwritten GRN <span className="font-mono">{v.handwrittenGrnRef}</span></> : grnPending ? (prefillOf(v)?.grn ? <>DataMan GRN <span className="font-mono">{prefillOf(v)?.grn}</span> ready to confirm.</> : 'Waiting for DataMan to make the GRN.') : v.qcStatus === 'rejected' ? <Bi l={L.grnRejectedLoad} /> : <Bi l={L.grnNeedsQc} />,
-      button: grnRecorded ? 'Correct GRN No.' : v.handwrittenGrnRef ? 'Link official GRN' : 'Enter GRN No.', disabled: !grnRecorded && !grnPending },
+      detail: grnRecorded ? <>GRN No. <span className="font-mono">{v.officialGrnRef}</span></> : grnBeforeQc ? <>DataMan GRN <span className="font-mono">{v.officialGrnRef}</span> · <span className="font-semibold">{GRN_BEFORE_QC_LABEL}</span></> : v.pendingGrnReplacement ? <>Official GRN <span className="font-mono">{v.pendingGrnReplacement.officialGrnRef}</span> waiting for approval</> : v.handwrittenGrnRef ? <>Official GRN pending · handwritten GRN <span className="font-mono">{v.handwrittenGrnRef}</span></> : grnPending ? (prefillOf(v)?.grn ? <>DataMan GRN <span className="font-mono">{prefillOf(v)?.grn}</span> ready to confirm.</> : 'Waiting for DataMan to make the GRN.') : v.qcStatus === 'rejected' ? <Bi l={L.grnRejectedLoad} /> : <Bi l={L.grnNeedsQc} />,
+      button: grnBeforeQc ? 'Waiting for QC' : grnRecorded ? 'Correct GRN No.' : v.handwrittenGrnRef ? 'Link official GRN' : 'Enter GRN No.', disabled: !grnRecorded && !grnPending },
     { job: 'exit', icon: DoorOpen, title: 'Let truck out',
       tone: v.exitStatus === 'exited' ? 'done' : exitReady ? 'action' : 'waiting', status: v.exitStatus === 'exited' ? 'Done' : exitReady ? 'To do' : 'Not yet',
       detail: v.exitStatus === 'exited' ? <>Out at <span className="font-mono">{formatDateTime(v.physicalExitAt)}</span></> : exitReady ? 'The truck is ready for the mill exit checks.' : !v.tareWeight ? 'Weigh the empty truck first.' : grnPending ? 'Confirm the DataMan GRN first.' : v.qcStatus === 'returned' ? 'QC asked for a re-check.' : 'Waiting for the QC decision.',

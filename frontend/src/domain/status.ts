@@ -15,7 +15,8 @@ export const qcStatusMeta: Record<QcStatus, { label: string; tone: Tone }> = {
 export const QC_ACCEPTED = ['accepted', 'accepted_with_deduction'] as const;
 
 export function hasRecordedGrn(v: ReceivingVisit): boolean {
-  return v.grnStatus === 'reference_recorded' && !!v.officialGrnRef?.trim();
+  return QC_ACCEPTED.some((status) => status === v.qcStatus)
+    && v.grnStatus === 'reference_recorded' && !!v.officialGrnRef?.trim();
 }
 
 export function readyForPackage(v: ReceivingVisit, allowHandwritten: boolean): boolean {

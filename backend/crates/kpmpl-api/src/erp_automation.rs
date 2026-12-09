@@ -332,6 +332,10 @@ impl ErpAutomation {
                     ))
                 }
             };
+        self.apply_receiving_enrichment(&rows).await
+    }
+
+    async fn apply_receiving_enrichment(&self, rows: &[serde_json::Value]) -> Result<u64, String> {
         let result = sqlx::query(
         r#"
         -- DataMan is the source of truth, the same rule the detail screen (get_visit) uses:
@@ -353,7 +357,10 @@ impl ErpAutomation {
                 COALESCE(NULLIF(BTRIM(source.po_ref), ''), visit.po_ref) AS po_ref,
                 COALESCE(NULLIF(BTRIM(source.challan_ref), ''), visit.challan_ref) AS challan_ref,
                 COALESCE(NULLIF(BTRIM(source.grn_ref), ''), visit.official_grn_ref) AS grn_ref,
-                CASE WHEN NULLIF(BTRIM(source.grn_ref), '') IS NOT NULL THEN 'reference_recorded' ELSE visit.grn_status END AS grn_status,
+                CASE WHEN NULLIF(BTRIM(source.grn_ref), '') IS NOT NULL THEN
+                    CASE WHEN visit.qc_status IN ('accepted', 'accepted_with_deduction')
+                         THEN 'reference_recorded' ELSE 'not_recorded' END
+                    ELSE visit.grn_status END AS grn_status,
                 -- The gate remark (GateInOut.Remark) replaces only an empty note or the sync
                 -- placeholder; a note written in the app (e.g. a manual-override reason) stays.
                 CASE WHEN NULLIF(BTRIM(source.remark), '') IS NOT NULL
@@ -426,7 +433,7 @@ impl ErpAutomation {
           )
         "#,
     )
-    .bind(sqlx::types::Json(&rows))
+    .bind(sqlx::types::Json(rows))
     .execute(&self.pool)
     .await
     .map_err(|error| error.to_string())?;
@@ -468,8 +475,8 @@ impl ErpAutomation {
                    'open', now(), now()
             FROM receiving_visits v
             WHERE v.created_by = 'erp_automation'
-              AND v.grn_status = 'reference_recorded'
-              AND v.qc_status NOT IN ('accepted', 'accepted_with_deduction', 'rejected')
+              AND NULLIF(BTRIM(v.official_grn_ref), '') IS NOT NULL
+              AND v.qc_status NOT IN ('accepted', 'accepted_with_deduction')
               AND v.arrived_at > now() - interval '30 days'
               AND NOT EXISTS (SELECT 1 FROM erp_reconciliation_queue q
                               WHERE q.erp_ref = v.official_gate_entry_ref AND q.discrepancy_type = 'grn_before_qc' AND q.status = 'open')
@@ -1071,4 +1078,71 @@ fn opt_field(row: &serde_json::Value, name: &str) -> Option<String> {
     row.get(name)
         .and_then(|v| v.as_str())
         .map(|s| s.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore = "requires disposable PostgreSQL"]
+    async fn dataman_grn_is_flagged_but_not_recorded_until_qc_acceptance(
+        pool: PgPool,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let gate_ref = format!("QA-C3-{}", Uuid::now_v7());
+        let visit_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO receiving_visits
+                (official_gate_entry_ref, vehicle_number, supplier_display_name, material_display_name,
+                 created_by, qc_status, exit_status, arrived_at)
+             VALUES ($1,'MH20AB1234','QA supplier','WASTE KRAFT','erp_automation','pending','on_premises',now())
+             RETURNING id",
+        )
+        .bind(&gate_ref)
+        .fetch_one(&pool)
+        .await?;
+        let (manual_sync_tx, _) = broadcast::channel(1);
+        let automation = ErpAutomation {
+            pool: pool.clone(),
+            erp: None,
+            poll_interval_secs: 60,
+            manual_sync_tx,
+        };
+        let rows = [serde_json::json!({
+            "doc_id": gate_ref,
+            "supplier": "QA supplier",
+            "material": "WASTE KRAFT",
+            "gross": "21000",
+            "grn_ref": "QA-C3-GRN"
+        })];
+
+        automation.apply_receiving_enrichment(&rows).await?;
+        let state: (String, Option<String>) = sqlx::query_as(
+            "SELECT grn_status, official_grn_ref FROM receiving_visits WHERE id=$1",
+        )
+        .bind(visit_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(state, ("not_recorded".to_owned(), Some("QA-C3-GRN".to_owned())));
+        let flag_count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM erp_reconciliation_queue
+             WHERE local_ref=$1 AND discrepancy_type='grn_before_qc' AND status='open'",
+        )
+        .bind(visit_id.to_string())
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(flag_count, 1);
+
+        sqlx::query("UPDATE receiving_visits SET qc_status='accepted' WHERE id=$1")
+            .bind(visit_id)
+            .execute(&pool)
+            .await?;
+        automation.apply_receiving_enrichment(&rows).await?;
+        let status: String =
+            sqlx::query_scalar("SELECT grn_status FROM receiving_visits WHERE id=$1")
+                .bind(visit_id)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(status, "reference_recorded");
+        Ok(())
+    }
 }

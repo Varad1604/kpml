@@ -8,6 +8,7 @@ import { L } from '../../lib/i18n';
 import { listAllVisits, listRecentVisits, WORK_WINDOW_DAYS } from '../../api/listAll';
 import { useAsync } from '../../hooks/useAsync';
 import { canRecordExit, hasRecordedGrn, needsGrn, QC_ACCEPTED } from '../../domain/status';
+import { GRN_BEFORE_QC_LABEL, isGrnBeforeQc } from '../../domain/grnBeforeQc';
 import type { ReceivingVisit, VisitCounts, VisitListQuery } from '../../domain/types';
 import { ListCard, ListToolbar, PageHeader, TextButton } from '../../components/ui/Layout';
 import { TruckCard, TruckCardList } from '../../components/truck/TruckCard';
@@ -17,6 +18,7 @@ import { EmptyState, ErrorState, LoadingState } from '../../components/ui/States
 import { Tabs } from '../../components/ui/Tabs';
 import { SearchBox } from '../../components/ui/SearchBox';
 import { deriveNet, formatDecimal } from '../../domain/decimal';
+import { StatusChip } from '../../components/ui/StatusChip';
 
 type Tab = 'needs_tare' | 'ready_exit' | 'grn_pending' | 'completed';
 
@@ -121,14 +123,16 @@ export function FollowUpListPage() {
               {rows.slice(0, shown).map((v) => {
                 const net = deriveNet(v.grossWeight, v.tareWeight);
                 const step = tab === 'ready_exit' ? 'Let truck out' : nextStep(v);
+                const grnBeforeQc = isGrnBeforeQc(v);
                 return (
                   <li key={v.id}>
                     <TruckCard v={v} actors={actors} to={`/gate/follow-up/${v.id}${tabJob[tab] ? `?do=${tabJob[tab]}` : ''}`} action={step.startsWith('Waiting') ? undefined : step}
-                      extra={(v.tareWeight || v.officialGrnRef || v.handwrittenGrnRef) && (
+                      extra={(v.tareWeight || hasRecordedGrn(v) || grnBeforeQc || v.handwrittenGrnRef) && (
                         <p className="mt-1 flex flex-wrap gap-x-4 text-[15px] text-ink-soft">
                           {v.tareWeight && <span>Empty <span className="font-mono">{formatDecimal(v.tareWeight.value)} kg</span></span>}
                           {net && <span>Net <span className="font-mono font-semibold">{formatDecimal(net)} kg</span></span>}
-                          {v.officialGrnRef && <span>GRN <span className="font-mono">{v.officialGrnRef}</span></span>}
+                          {hasRecordedGrn(v) && <span>GRN <span className="font-mono">{v.officialGrnRef}</span></span>}
+                          {grnBeforeQc && <span>DataMan GRN <span className="font-mono">{v.officialGrnRef}</span> <StatusChip tone="waiting" size="sm">{GRN_BEFORE_QC_LABEL}</StatusChip></span>}
                           {v.handwrittenGrnRef && !v.officialGrnRef && <span>Official GRN pending</span>}
                         </p>
                       )} />

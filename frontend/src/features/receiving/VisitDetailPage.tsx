@@ -7,6 +7,7 @@ import { can } from '../../auth/permissions';
 import { ButtonLink } from '../../components/ui/Button';
 import { Alert } from '../../components/ui/States';
 import { isGrnBeforeQc, GRN_BEFORE_QC_LABEL, GRN_BEFORE_QC_TEXT } from '../../domain/grnBeforeQc';
+import { hasRecordedGrn } from '../../domain/status';
 import { api } from '../../api';
 import { useAsync } from '../../hooks/useAsync';
 import { deriveNet, formatDecimal } from '../../domain/decimal';
@@ -69,7 +70,7 @@ export function VisitDetailPage() {
               {[
                 { stage: 'QC', tag: <QcTag s={status} />, detail: submitted ? <>Latest submitted: revision <span className="font-mono">{submitted.revision}</span></> : readingDetail },
                 { stage: 'Exit', tag: <ExitTag s={v.exitStatus} />, detail: v.physicalExitAt ? <>Out at <span className="font-mono">{formatDateTime(v.physicalExitAt)}</span></> : 'Truck inside' },
-                { stage: 'GRN (DataMan)', tag: <GrnTag s={v.grnStatus} />, detail: v.officialGrnRef ? <>GRN No. <span className="font-mono text-ink">{v.officialGrnRef}</span>, entered by staff</> : v.handwrittenGrnRef ? `Official GRN ${v.pendingGrnReplacement ? `${v.pendingGrnReplacement.officialGrnRef} waiting for approval` : 'pending'} · handwritten GRN ${v.handwrittenGrnRef} · ${v.handwrittenGrnDate}` : 'Not entered yet' },
+                { stage: 'GRN (DataMan)', tag: <GrnTag s={v.grnStatus} />, detail: hasRecordedGrn(v) ? <>GRN No. <span className="font-mono text-ink">{v.officialGrnRef}</span>, recorded</> : isGrnBeforeQc(v) ? <>DataMan GRN <span className="font-mono text-ink">{v.officialGrnRef}</span> · not recorded until QC accepts</> : v.handwrittenGrnRef ? `Official GRN ${v.pendingGrnReplacement ? `${v.pendingGrnReplacement.officialGrnRef} waiting for approval` : 'pending'} · handwritten GRN ${v.handwrittenGrnRef} · ${v.handwrittenGrnDate}` : 'Not entered yet' },
               ].map((r) => (
                 <li key={r.stage} className="grid grid-cols-[128px_minmax(0,1fr)] gap-x-4 gap-y-0.5 border-b border-rule py-2.5 sm:grid-cols-[160px_190px_minmax(0,1fr)]">
                   <span className="text-[15px] text-muted">{r.stage}</span>

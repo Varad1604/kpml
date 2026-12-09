@@ -6355,6 +6355,17 @@ pub fn display_user(raw: &str) -> String {
 
 fn row_to_visit(r: &sqlx::postgres::PgRow) -> Option<ReceivingVisit> {
     let id_uuid: uuid::Uuid = r.try_get("id").ok()?;
+    let qc_status: String = r.try_get("qc_status").ok()?;
+    let stored_grn_status: String = r.try_get("grn_status").ok()?;
+    let official_grn_ref: Option<String> = r.try_get("official_grn_ref").ok().flatten();
+    let grn_status = if stored_grn_status == "reference_recorded"
+        && !matches!(qc_status.as_str(), "accepted" | "accepted_with_deduction")
+        && official_grn_ref.as_deref().is_some_and(|reference| !reference.trim().is_empty())
+    {
+        "not_recorded".to_owned()
+    } else {
+        stored_grn_status
+    };
     Some(ReceivingVisit {
         id: id_uuid.to_string(),
         official_gate_entry_ref: r.try_get("official_gate_entry_ref").ok()?,
@@ -6373,10 +6384,10 @@ fn row_to_visit(r: &sqlx::postgres::PgRow) -> Option<ReceivingVisit> {
             v.as_deref().and_then(receiving_weight)
         },
         notes: r.try_get("notes").ok().flatten(),
-        qc_status: r.try_get("qc_status").ok()?,
+        qc_status,
         exit_status: r.try_get("exit_status").ok()?,
-        grn_status: r.try_get("grn_status").ok()?,
-        official_grn_ref: r.try_get("official_grn_ref").ok().flatten(),
+        grn_status,
+        official_grn_ref,
         handwritten_grn_ref: r.try_get("handwritten_grn_ref").ok().flatten(),
         handwritten_grn_date: r.try_get::<Option<chrono::NaiveDate>, _>("handwritten_grn_date").ok().flatten().map(|date| date.to_string()),
         pending_grn_replacement: r.try_get::<Option<String>, _>("grn_replacement_ref").ok().flatten().map(|official_grn_ref| PendingGrnReplacement {
