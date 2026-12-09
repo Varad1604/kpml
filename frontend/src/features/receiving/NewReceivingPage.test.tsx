@@ -101,6 +101,31 @@ it('informs the gate and still saves a confirmed DataMan truck with an unapprove
   }
 });
 
+it('shows an invalid DataMan weight error instead of the waiting-for-weight message', async () => {
+  const { api } = await import('../../api');
+  const entry = { docId: 'QA-R64-invalid-weight', vehicle: 'MH20AB1234', partyCode: 'P1', supplier: suppliers[0], gateConfirmed: false };
+  Object.assign(api, {
+    listDataManGateEntries: async () => [entry],
+    getGatePrefill: async () => ({ entry, material: 'QA-R64-Kraft', weighment: { gross: '0' } }),
+  });
+  try {
+    window.scrollTo = vi.fn();
+    render(<RouterProvider router={createMemoryRouter([{ path: '/', element: <NewReceivingPage /> }])} />);
+    fireEvent.click(await screen.findByRole('button', { name: /QA-R64-invalid-weight/ }));
+    await screen.findByDisplayValue(entry.vehicle);
+    fireEvent.click(screen.getByText('Next'));
+    fireEvent.click(screen.getByText('Next'));
+    expect((screen.getByLabelText(/Loaded truck weight/) as HTMLInputElement).value).toBe('0');
+    fireEvent.click(screen.getByText('Next'));
+
+    expect(await screen.findByText('Loaded truck weight must be greater than zero.')).toBeTruthy();
+    expect(screen.queryByText(/DataMan has no loaded weight yet/)).toBeNull();
+  } finally {
+    delete api.listDataManGateEntries;
+    delete api.getGatePrefill;
+  }
+});
+
 it('hides DataMan entries that already have a visit, even when gate confirmation is false', async () => {
   const { api } = await import('../../api');
   Object.assign(api, {

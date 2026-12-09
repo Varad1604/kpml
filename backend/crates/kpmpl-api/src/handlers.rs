@@ -1376,9 +1376,12 @@ pub async fn create_visit(
             Err(_) => return err(accounting_field_error("arrivedAt", "Enter a valid arrival time.")),
         },
     };
-    let gross = match kg_weight(&input.gross_weight.value) {
-        Ok(weight) if input.gross_weight.unit == "kg" && (1..=100_000_000).contains(&weight.0) => weight.to_kg_string(),
-        _ => return err(accounting_field_error("grossWeight", "Enter a loaded weight greater than zero and at most 100,000 kg.")),
+    if input.gross_weight.unit != "kg" {
+        return err(accounting_field_error("grossWeight", "Enter loaded weight in kg."));
+    }
+    let gross = match parse_positive_weight(&input.gross_weight.value, "grossWeight", "Loaded truck weight") {
+        Ok(weight) => weight.to_kg_string(),
+        Err(error) => return err(error),
     };
 
     let mut tx = match state.pool.begin().await {
@@ -2216,6 +2219,28 @@ fn kg_weight(value: &str) -> Result<kpmpl_domain::MilliKilogram, ApiError> {
         .map_err(|_| accounting_field_error("value", "Enter a non-negative weight in kg with up to three decimal places."))
 }
 
+fn parse_positive_weight(value: &str, field: &str, label: &str) -> Result<kpmpl_domain::MilliKilogram, ApiError> {
+    let weight = match kpmpl_domain::MilliKilogram::from_kg_str(value.trim()) {
+        Ok(weight) => weight,
+        Err(kpmpl_domain::MoneyError::NegativeValue) => {
+            return Err(accounting_field_error(field, &format!("{label} cannot be negative.")));
+        }
+        Err(kpmpl_domain::MoneyError::InvalidFormat) => {
+            return Err(accounting_field_error(field, "Enter a number with up to 3 decimal places, e.g. 15000.000."));
+        }
+        Err(kpmpl_domain::MoneyError::Overflow) => {
+            return Err(accounting_field_error(field, &format!("{label} cannot be more than 100,000 kg.")));
+        }
+    };
+    if weight.0 == 0 {
+        return Err(accounting_field_error(field, &format!("{label} must be greater than zero.")));
+    }
+    if weight.0 > 100_000_000 {
+        return Err(accounting_field_error(field, &format!("{label} cannot be more than 100,000 kg.")));
+    }
+    Ok(weight)
+}
+
 /// POST /receiving-visits/{id}/weighments — record tare
 pub async fn record_tare(
     State(state): State<Arc<AppState>>,
@@ -2263,16 +2288,10 @@ pub async fn record_tare(
     if input.unit != "kg" {
         return err(accounting_field_error("unit", "Enter tare weight in kg."));
     }
-    let tare = match kg_weight(&input.value) {
+    let tare = match parse_positive_weight(&input.value, "value", "Tare") {
         Ok(weight) => weight,
         Err(error) => return err(error),
     };
-    if tare.0 == 0 {
-        return err(accounting_field_error("value", "Tare must be greater than zero."));
-    }
-    if tare.0 > 100_000_000 {
-        return err(accounting_field_error("value", "Tare must be at most 100,000 kg."));
-    }
     let gross_unit: Option<String> = visit.get("gross_weight_unit");
     if gross_unit.as_deref().is_some_and(|unit| unit != "kg") {
         return err(gate_rule("Correct the gross weight to kilograms before recording tare."));
@@ -6362,12 +6381,29 @@ fn receiving_weight(value: &str) -> Option<Quantity> {
 
 #[cfg(test)]
 mod receiving_weight_tests {
-    use super::receiving_weight;
+    use super::{parse_positive_weight, receiving_weight};
 
     #[test]
     fn converts_dataman_weight_to_the_receiving_decimal_format() {
         assert_eq!(receiving_weight("3.6880000000000003e+001").map(|weight| weight.value), Some("36.88".to_owned()));
         assert!(receiving_weight("0.0000000000000000e+000").is_none());
+    }
+
+    #[test]
+    fn loaded_and_tare_weights_report_negative_zero_precision_and_max_separately() {
+        let cases = [
+            ("-1", "Loaded truck weight cannot be negative."),
+            ("0", "Loaded truck weight must be greater than zero."),
+            ("1.2345", "Enter a number with up to 3 decimal places, e.g. 15000.000."),
+            ("100000.001", "Loaded truck weight cannot be more than 100,000 kg."),
+            ("999999999999999999999999999999999999", "Loaded truck weight cannot be more than 100,000 kg."),
+        ];
+        for (value, message) in cases {
+            let error = parse_positive_weight(value, "grossWeight", "Loaded truck weight").unwrap_err();
+            assert_eq!(error.fields.as_ref().and_then(|fields| fields.get("grossWeight")).map(String::as_str), Some(message));
+        }
+        let tare = parse_positive_weight("-1", "value", "Tare").unwrap_err();
+        assert_eq!(tare.fields.as_ref().and_then(|fields| fields.get("value")).map(String::as_str), Some("Tare cannot be negative."));
     }
 }
 
