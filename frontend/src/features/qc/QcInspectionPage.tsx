@@ -36,6 +36,9 @@ export function QcInspectionPage() {
 
   const crumbs = [{ label: 'QC Queue', to: '/qc' }, { label: 'Inspection' }];
   const error = state.status === 'error' ? state.error : inspection.status === 'error' ? inspection.error : null;
+  if (error?.code === 'NOT_FOUND') return <><PageHeader back="/qc" title="QC Inspection" crumbs={crumbs} />
+    <Alert tone="warning" title="QC inspection not found">This inspection does not exist or is no longer available. <ButtonLink to="/qc" variant="secondary" size="sm">Back to QC queue</ButtonLink></Alert>
+  </>;
   if (error) return <><PageHeader back="/qc" title="QC Inspection" crumbs={crumbs} /><ErrorState error={error} onRetry={reload} /></>;
   if (!visit || inspection.data === undefined || (inspection.data && inspection.data.visitId !== visitId)) return <><PageHeader back="/qc" title="QC Inspection" crumbs={crumbs} /><LoadingState label="Loading inspection…" /></>;
   return <InspectionForm key={`${visit.id}-${visit.version}-${(visit.dataMan?.status === 'available' ? visit.dataMan.data?.readings ?? [] : []).map((x) => `${x.code}=${x.value}`).join(',')}`} visit={visit} inspection={inspection.data} onSaved={reload} notice={notice} setNotice={setNotice} />;
@@ -289,13 +292,17 @@ function InspectionForm({ visit, inspection, onSaved, notice, setNotice }: {
         ) : awaitingDecision ? (
           <Alert tone="danger" title="Submitted readings could not be loaded">Refresh the inspection before recording a decision.</Alert>
         ) : (
-          <Card title={visit.qcStatus === 'submitted' ? 'Inspection submitted' : 'QC decision recorded'}>
+          <Card title={visit.qcStatus === 'submitted' ? 'Inspection submitted' :
+            ['accepted', 'accepted_with_deduction', 'rejected'].includes(visit.qcStatus) ? 'QC decision recorded' : 'QC readings not submitted'}>
             <p className="text-[17px] text-ink">
               {visit.qcStatus === 'submitted'
                 ? 'Submitted readings are locked until the QC decision is recorded.'
-                : <>Decision: <QcTag s={visit.qcStatus} />. The readings and decision are locked and kept in history.</>}
+                : ['accepted', 'accepted_with_deduction', 'rejected'].includes(visit.qcStatus)
+                  ? <>Decision: <QcTag s={visit.qcStatus} />. The readings and decision are locked and kept in history.</>
+                  : 'There are no submitted readings or final QC decision for this truck.'}
             </p>
-            <div className="mt-3"><NoDeductionNotice /></div>
+            {['accepted', 'accepted_with_deduction', 'rejected'].includes(visit.qcStatus) &&
+              <div className="mt-3"><NoDeductionNotice /></div>}
             <div className="mt-4"><ButtonLink to="/qc" variant="secondary">Back to queue</ButtonLink></div>
           </Card>
         )}
