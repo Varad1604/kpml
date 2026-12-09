@@ -1,6 +1,25 @@
 # Round 10 retest checklist
 Base: `B=https://<host>/api`; signed-in requests use the session cookie and `X-Requested-With: XMLHttpRequest`.
 
+## QA-09Dec Batch 1 (redeploy required)
+
+Do not mark live checks complete until the build footer SHA matches the deployed commit and `/api/v1/health` build identity.
+
+| ID | How to verify | Expected result |
+|---|---|---|
+| BUILD | Open any SPA page and GET `/api/v1/health` | Footer and additive `build.sha` / `build.builtAt` identify the same build; values are injected at build time. |
+| C1 | Sign in separately as `gate-operator` and `Gate Operator + Document Authority`; open `#/gate/follow-up/<id>?do=tare` from a listed tare row and save a valid tare | Both roles can open the same listed tare and save it without a permission error. |
+| C2 | On a QC-pending visit, record tare, then try to let the truck out | Tare saves; exit stays blocked until a final QC decision. Home and tare list copy must not imply QC is already complete. |
+| C3 | Open a visit with a DataMan GRN before QC acceptance, then inspect its follow-up/status | GRN remains visible as a flagged DataMan source reference, not as a recorded/complete GRN; statuses and actions do not contradict. |
+| C4 | Open New Receiving and inspect a DataMan gate entry with an existing visit; then POST a second visit with the same `officialGateEntryRef` | Picker does not offer the existing entry; API returns clear 409 and the existing visit remains unchanged. |
+| C5 | Select a DataMan entry whose prefill does not respond | After 12 seconds show an error with Retry and Continue with manual entry; no stuck loading state or beforeunload prompt. Retry must issue another request. |
+| QC | On a QC inspection enter Moisture `60.01` and Impurity `40.00`; repeat with `60.00` and `40.00` | First pair is blocked with the combined-limit message in UI and API (422); total exactly 100 is allowed. |
+| TARE | Enter `100001` kg on the tare step; then test a valid tare below gross and within the limit | UI and API reject above 100,000 kg with a maximum-weight error; valid tare below gross can be saved. |
+| ARRIVAL | Enter an arrival timestamp 9 minutes ahead, then one 11 minutes ahead; test API with the same offsets | 9-minute skew is accepted; 11-minute skew is rejected with a 10-minute tolerance message on both frontend and backend. |
+| HEALTH | GET `/api/v1/health` when DataMan is healthy, degraded, and down | Existing response fields remain; top-level `status` is `degraded` whenever any dependency, including DataMan, is degraded/down. |
+
+Local verification completed: backend 85 passed (including 22 disposable-PostgreSQL tests), frontend 250 passed, TypeScript check and production build passed. Automated regression tests cover logic; the UI/API steps above still require the redeployed ngrok build.
+
 ## Fixed in this drop
 - R8-1: POST GRN on truck 2 with QAR10GDDD7, `QA R10 G DDD7`, QA/R10/G/DDD7, QA_R10_G_DDD7, QA.R10.G.DDD7, QA-R1O-G-DDD7 after QA-R10-G-DDD7 on truck 1 -> 409. Zero-width char, full-width Q, en dash -> 422. `---` -> 422. 8 parallel same GRN -> 1 win.
 - R9-1: policy off: handwrittenGrnRef -> 422 HANDWRITTEN_GRN_DISABLED. Policy on: `x`, `=1+1` -> 422; date 1990-01-01 or before arrival -> 422; same handwritten ref on 2nd truck or equal to another truck's official -> 409; official over handwritten without reason -> 422, with reason -> 202 pending; requester approves -> 403 SELF_APPROVAL_NOT_ALLOWED; other gate_doc_authority/ho approves -> 200.
