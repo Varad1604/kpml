@@ -6,7 +6,7 @@ import { MemoryRouter } from 'react-router-dom';
 import type { DocumentPackageView, ReceivingVisit, User } from '../domain/types';
 import { pkg, user } from '../test/fixtures081';
 import { config } from '../config';
-import { capsFor, roleMatrix } from '../auth/permissions';
+import { can, capsFor, roleMatrix } from '../auth/permissions';
 import { cardCapability } from '../auth/routeCaps';
 import { L } from '../lib/i18n';
 import { fingerprintOf, isUnanswered, nextKey } from '../hooks/useWrite';
@@ -41,6 +41,12 @@ describe('F-07 / F-18 / B-19: one permission table', () => {
     expect(roleMatrix.roles.qc_reviewer).toContain('qc.decide');
     expect(roleMatrix.roles.head_accountant).toContain('docs.read');
     expect(roleMatrix.roles.admin).toContain('docs.read');
+  });
+
+  it.each(['gate', 'gate_doc_authority'] as const)('%s can reach tare and record weighment', (role) => {
+    const operator = user([role]);
+    expect(can(operator, 'gate.followup')).toBe(true);
+    expect(roleMatrix.roles[role]).toContain('weighment.record');
   });
 });
 
