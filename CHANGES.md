@@ -29,3 +29,45 @@ Ops reminders: move off ngrok; void QA-R5..R10 visits before go-live; per-accoun
 | HEALTH | Make top-level health degraded when DataMan or any existing dependency is unhealthy | df7d038 |
 
 Batch 1 verification: backend normal + disposable-PostgreSQL suites **85 passed, 0 failed** (63 normal, 22 DB); frontend **250 passed, 0 failed**; frontend typecheck and production build passed. Baseline was backend **82 passed** and frontend **237 passed**. The production build retains the existing chunk-size warning. Live ngrok regression and multi-role QA are pending redeploy.
+
+## QA-09Dec Batch 2+3
+
+| Item | Change | Commit |
+|---|---|---|
+| QC-STATE | Do not say a decision was recorded while QC is pending; unknown inspection IDs show a not-found state | b521901 |
+| QC-ROLE | Use the QC Reviewer's own role title instead of merging it with QC Manager | b85ce2d |
+| OVERVIEW | Render numeric accounting and posted-bill totals, including zero | f1d3d82 |
+| WEIGHT | Distinguish negative, zero, over-limit, and malformed weight errors; invalid DataMan input no longer looks like a missing reading | e8a5ea8 |
+| SUPPLIER | Make unapproved DataMan supplier corrections explicit, reasoned, and limited to the app record; DataMan remains read-only | 19a3705 |
+| COUNTS | Share workflow count definitions across Home, lists, and Overview; add seeded cross-endpoint assertions | 19a3705 |
+| APPROVALS | Add the role-protected GRN replacement approval queue/navigation and require a 10–300 character reason | 19a3705 |
+
+Verification: baseline was backend normal **63**, DB **22**, frontend **250**; after the batch backend normal **64**, DB **22**, frontend **258**. Typecheck and production build passed. Tag: `qa-b2-3` (19a3705).
+
+## QA-09Dec Batch 4
+
+| Item | Change | Commit |
+|---|---|---|
+| DATE/SORT | Use Asia/Kolkata calendar windows and sort newest by arrival time, then gate-entry reference | 812c9ca |
+| URL/PAGE/BACK | Keep Register view/search/date/sort/page in the URL; normalize invalid pages; filter navigation pushes history | 812c9ca |
+| TAB-COUNTS | Derive each tab count using the same search/date filters and show a retryable count error | 812c9ca |
+| DRAFTS | Offer user/visit-scoped local drafts for Receiving and QC; clear on successful submit and sign-out; preserve Step 1 on wizard Back | 812c9ca |
+| ACCESS | Show a consistent access-denied message on capability-blocked routes | 812c9ca |
+| SIGN-OUT | Clear user/draft state and replace history with sign-in so Back cannot expose protected content | 812c9ca |
+
+Verification: baseline was backend normal **64**, DB **22**, frontend **258**; after the batch backend normal **65**, DB **22**, frontend **270**. Typecheck and production build passed. Tag: `qa-b4` (812c9ca).
+
+## QA-09Dec Batch 5
+
+| Item | Change | Commit |
+|---|---|---|
+| DATA-HYGIENE | Flag malformed DataMan visit values without changing source records; trim visible text and show placeholders for blanks | qa-b5 |
+| QC-WORDING | Reviewers see “View inspection” / review wording, not “Take sample(s)” | qa-b5 |
+| PLURAL | Use singular “truck” for a one-row Register total | qa-b5 |
+| HOME-COUNTS | Reserve count badges during first load and replace failed-count placeholders with an unavailable marker | qa-b5 |
+| DETAIL-RETRY | Bound truck detail loading to 15 seconds and provide a retryable timeout error | qa-b5 |
+| DOCUMENT-FILTERS | Add package search and Asia/Kolkata date-window filtering; validate the route and seeded query behavior | qa-b5 |
+| ROLE-QUEUES | Add role-specific queue links in the account menu without changing grants | qa-b5 |
+| SIGN-IN-PROFILE | Inspected the client auth path; no live timing data/credentials were available. No auth/session change was made because it is outside the safe scope. | skipped |
+
+Verification: baseline was backend normal **65**, DB **22**, frontend **270**; after the batch backend normal **65**, DB **22**, frontend **280**. Frontend typecheck and production build passed. No migrations were added. DataMan remains strictly read-only. Tag `qa-b5` identifies the Batch 5 commit; sign-in profiling remains pending a live trace.

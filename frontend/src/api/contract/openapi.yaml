@@ -342,9 +342,15 @@ paths:
   /document-packages:
     get:
       tags: [documents]
-      summary: All packages (docs.prepare), updatedAt DESC
+      summary: Searchable, date-filtered packages (docs.prepare), createdAt DESC by default
+      parameters:
+        - { name: page, in: query, schema: { type: integer, minimum: 1 } }
+        - { name: sort, in: query, schema: { type: string, enum: [newest, oldest, gateEntry, vehicle, supplier] } }
+        - { name: status, in: query, schema: { type: string, description: Comma-separated package statuses } }
+        - { name: search, in: query, schema: { type: string, description: Match package, invoice or supplier text } }
+        - { name: sinceDays, in: query, schema: { type: integer, enum: [1, 7, 30, 90] }, description: Filter by Asia/Kolkata calendar day window }
       responses:
-        '200': { description: OK, content: { application/json: { schema: { type: object, required: [data], properties: { data: { type: array, items: { $ref: '#/components/schemas/DocumentPackageView' } } } } } } }
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/DocumentPackagePage' } } } }
     post:
       tags: [documents]
       summary: Create a package (docs.prepare, Idempotency-Key required)
@@ -787,6 +793,15 @@ components:
         page: { type: integer }
         pageSize: { type: integer }
         total: { type: integer }
+    DocumentPackagePage:
+      type: object
+      required: [data, page, pageSize, total, counts]
+      properties:
+        data: { type: array, items: { $ref: '#/components/schemas/DocumentPackageView' } }
+        page: { type: integer }
+        pageSize: { type: integer }
+        total: { type: integer }
+        counts: { type: object, additionalProperties: { type: integer } }
     TimelineEvent:
       type: object
       required: [id, at, actor, action, source]

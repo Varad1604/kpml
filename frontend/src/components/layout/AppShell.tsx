@@ -6,7 +6,7 @@ import { useAuth } from '../../auth/AuthContext';
 import { CHANGE_PASSWORD_PATH } from '../../auth/guards';
 import { can, roleLabel } from '../../auth/permissions';
 import { config } from '../../config';
-import { navItems } from './nav';
+import { navItems, roleQueueLinks } from './nav';
 import { PrototypeBanner } from './PrototypeBanner';
 import { Wordmark } from './BrandMark';
 import { cn } from '../ui/cn';
@@ -31,7 +31,7 @@ const pop = 'absolute right-0 top-full z-40 mt-2 w-[280px] rounded-xl border bor
 const popItem = 'flex min-h-12 w-full items-center gap-3 rounded-lg px-3 text-left text-[16px] text-ink hover:bg-brand-50';
 
 /** Who is signed in (button name = display name), role, Change password. */
-function AccountMenu({ name, roles }: { name: string; roles?: string }) {
+function AccountMenu({ name, roles, queues }: { name: string; roles?: string; queues: { label: string; to: string }[] }) {
   const [open, setOpen] = useState(false);
   const loc = useLocation();
   useEffect(() => setOpen(false), [loc.pathname]);
@@ -50,6 +50,9 @@ function AccountMenu({ name, roles }: { name: string; roles?: string }) {
       {open && (
         <div id="account-menu" className={pop}>
           <p className="border-b border-rule px-3 pb-2 pt-1 text-[15px]"><span className="font-semibold text-ink">{name}</span>{roles && <><br /><span className="text-muted">{roles}</span></>}</p>
+          {queues.length > 0 && <div className="border-b border-rule py-1">
+            {queues.map((queue) => <Link key={queue.to} to={queue.to} className={popItem}>{queue.label}</Link>)}
+          </div>}
           <Link to={CHANGE_PASSWORD_PATH} className={cn(popItem, 'mt-1')}><KeyRound aria-hidden size={20} strokeWidth={1.75} />Change password</Link>
         </div>
       )}
@@ -86,6 +89,7 @@ export function AppShell() {
   const { user, logout } = useAuth();
   const items = navItems.filter((i) => i.caps.some((c) => can(user, c)));
   const roles = user?.roles.map((r) => roleLabel[r]).join(', ');
+  const queues = user ? roleQueueLinks(user.roles) : [];
   const isAdmin = !!user?.roles.includes('admin');
   const atHome = loc.pathname === '/home';
   const signOut = async () => {
@@ -105,7 +109,7 @@ export function AppShell() {
           </Link>
           {isAdmin && <AdminMenu items={items} />}
           <div className="ml-auto flex min-w-0 items-center gap-1 sm:gap-2">
-            {user && <AccountMenu name={user.displayName} roles={roles} />}
+            {user && <AccountMenu name={user.displayName} roles={roles} queues={queues} />}
             <button type="button" aria-label="Sign out" onClick={signOut}
               className="flex min-h-11 items-center gap-2 rounded-lg px-3 text-[16px] font-medium text-white hover:bg-white/10">
               <LogOut aria-hidden size={20} strokeWidth={1.75} /><span className="hidden sm:inline">Sign out</span>

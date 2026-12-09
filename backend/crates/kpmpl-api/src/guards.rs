@@ -97,7 +97,8 @@ pub fn allowed_query_keys(method: &Method, route: &str) -> Option<&'static [&'st
         "/receiving-visits/counts" => &["days"],
         "/receiving-visits/{id}" => &["local"],
         "/document-packages/{id}" => &["fresh", "local"],
-        "/document-packages" | "/qc/queue" => &["page", "sort", "status", "search"],
+        "/document-packages" => &["page", "sort", "status", "search", "sinceDays"],
+        "/qc/queue" => &["page", "sort", "status", "search"],
         "/head-office/cases" | "/accounting/queue" | "/head-accountant/cases"
         | "/admin/users" | "/qc/review-queue" | "/reports/overview" | "/grn-replacement-approvals" => &[],
         _ => return None,
@@ -270,7 +271,12 @@ mod tests {
     fn queue_and_documents_accept_paging_and_sort() {
         for route in ["/qc/queue", "/document-packages"] {
             let keys = allowed_query_keys(&Method::GET, route).unwrap();
-            assert_eq!(unknown_query_key(Some("page=2&sort=vehicle&status=pending"), keys), None);
+            let query = if route == "/document-packages" {
+                "page=2&sort=vehicle&status=pending&sinceDays=30"
+            } else {
+                "page=2&sort=vehicle&status=pending"
+            };
+            assert_eq!(unknown_query_key(Some(query), keys), None);
         }
     }
 

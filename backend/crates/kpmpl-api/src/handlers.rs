@@ -2901,18 +2901,23 @@ pub async fn decide_grn_replacement(
 // ============================================================================
 
 #[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct WorkListQuery {
     page: Option<i64>,
     sort: Option<String>,
     status: Option<String>,
     search: Option<String>,
+    since_days: Option<i64>,
 }
 
 impl WorkListQuery {
     fn offset(&self) -> Result<i64, ApiError> {
         let page = self.page.unwrap_or(1);
-        if !(1..=100_000).contains(&page) || !matches!(self.sort.as_deref(), None | Some("oldest" | "newest" | "gateEntry" | "vehicle" | "supplier")) {
-            return Err(ApiError::new("BAD_QUERY", "Use a positive page and sort by newest, oldest, gateEntry, vehicle or supplier.", 400));
+        if !(1..=100_000).contains(&page)
+            || !matches!(self.sort.as_deref(), None | Some("oldest" | "newest" | "gateEntry" | "vehicle" | "supplier"))
+            || !matches!(self.since_days, None | Some(0 | 1 | 7 | 30 | 90))
+        {
+            return Err(ApiError::new("BAD_QUERY", "Use a positive page, supported sort, and a date window of 1, 7, 30 or 90 days.", 400));
         }
         Ok((page - 1) * 50)
     }
@@ -2922,14 +2927,14 @@ impl WorkListQuery {
     }
 
     fn response<T: Serialize>(&self, data: Vec<T>, counts: HashMap<String, i64>) -> Response {
-        if self.page.is_none() && self.status.is_none() && self.sort.is_none() && self.search.is_none() { return ok(data); }
+        if self.page.is_none() && self.status.is_none() && self.sort.is_none() && self.search.is_none() && self.since_days.is_none() { return ok(data); }
         let statuses = self.statuses();
         let total: i64 = counts.iter().filter(|(s, _)| statuses.is_empty() || statuses.contains(&s.as_str())).map(|(_, n)| n).sum();
         ok(json!({"data": data, "page": self.page.unwrap_or(1), "pageSize": 50, "total": total, "counts": counts}))
     }
 
     fn limit(&self) -> Option<i64> {
-        (self.page.is_some() || self.status.is_some() || self.sort.is_some() || self.search.is_some()).then_some(50)
+        (self.page.is_some() || self.status.is_some() || self.sort.is_some() || self.search.is_some() || self.since_days.is_some()).then_some(50)
     }
 }
 
@@ -3920,8 +3925,10 @@ pub async fn list_packages(
     }
     let search = q.search.as_deref().unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ");
     const MATCH: &str = "($1 = '' OR strpos(lower(regexp_replace(concat_ws(' ',p.package_ref,p.invoice_ref,p.supplier_display_name),'[[:space:]]+',' ','g')),lower($1)) > 0)";
-    let count_sql = format!("SELECT status, count(*) FROM document_packages p WHERE {MATCH} GROUP BY status");
-    let counts = match sqlx::query_as::<_, (String, i64)>(&count_sql).bind(&search).fetch_all(&state.pool).await {
+    let since = q.since_days.filter(|days| *days > 0)
+        .map(|days| ist_window_start(chrono::Utc::now(), days));
+    let count_sql = format!("SELECT status, count(*) FROM document_packages p WHERE {MATCH} AND ($2::timestamptz IS NULL OR p.created_at >= $2) GROUP BY status");
+    let counts = match sqlx::query_as::<_, (String, i64)>(&count_sql).bind(&search).bind(since).fetch_all(&state.pool).await {
         Ok(rows) => rows.into_iter().collect(),
         Err(_) => return err(ApiError::new("SERVER_ERROR", "Unable to count packages.", 500)),
     };
@@ -3932,8 +3939,8 @@ pub async fn list_packages(
         Some("supplier") => "lower(p.supplier_display_name) ASC",
         _ => "p.created_at DESC",
     };
-    let sql = format!("SELECT p.* FROM document_packages p WHERE {MATCH} AND (cardinality($2::text[])=0 OR p.status=ANY($2)) ORDER BY {sort}, p.id LIMIT $3 OFFSET $4");
-    let rows = match sqlx::query(&sql).bind(&search).bind(q.statuses()).bind(q.limit()).bind(offset).fetch_all(&state.pool).await {
+    let sql = format!("SELECT p.* FROM document_packages p WHERE {MATCH} AND ($2::timestamptz IS NULL OR p.created_at >= $2) AND (cardinality($3::text[])=0 OR p.status=ANY($3)) ORDER BY {sort}, p.id LIMIT $4 OFFSET $5");
+    let rows = match sqlx::query(&sql).bind(&search).bind(since).bind(q.statuses()).bind(q.limit()).bind(offset).fetch_all(&state.pool).await {
         Ok(rows) => rows,
         Err(_) => return err(ApiError::new("SERVER_ERROR", "Unable to load packages.", 500)),
     };

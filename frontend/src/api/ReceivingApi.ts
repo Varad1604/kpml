@@ -17,7 +17,7 @@ export interface WriteOptions {
 }
 export type VersionedWrite = WriteOptions & { expectedVersion: number };
 
-export interface WorkQuery { page: number; sort: string; status: string; search?: string }
+export interface WorkQuery { page: number; sort: string; status: string; search?: string; sinceDays?: number }
 export type WorkPage<T> = Page<T> & { counts: Record<string, number> };
 
 export interface MasterItem { id: string; kind: 'supplier' | 'material'; value: string; approved: boolean; active: boolean }

@@ -135,7 +135,7 @@ export function ReceivingRegisterPage() {
             </label>
             {state.data && state.status !== 'error' && (
               <span className="flex items-baseline gap-4 whitespace-nowrap pb-2.5 text-[15px] text-muted" aria-live="polite">
-                <span><span className="font-mono">{state.data.total}</span> trucks{state.status === 'loading' ? ', updating…' : ''}</span>
+                <span><span className="font-mono">{state.data.total}</span> {state.data.total === 1 ? 'truck' : 'trucks'}{state.status === 'loading' ? ', updating…' : ''}</span>
                 <TextButton onClick={reload}>Refresh</TextButton>
               </span>
             )}

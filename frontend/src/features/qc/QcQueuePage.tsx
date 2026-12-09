@@ -9,6 +9,7 @@ import { ListCard, ListToolbar, PageHeader, TextButton } from '../../components/
 import { TruckCard, TruckCardList } from '../../components/truck/TruckCard';
 import { actorsFor } from '../../components/truck/truckStage';
 import { useAuth } from '../../auth/AuthContext';
+import { can } from '../../auth/permissions';
 import { EmptyState, ErrorState, LoadingState } from '../../components/ui/States';
 import { Tabs } from '../../components/ui/Tabs';
 import { SearchBox } from '../../components/ui/SearchBox';
@@ -31,7 +32,8 @@ export function QcQueuePage() {
   const { page, sort, controls } = useWorkPaging('oldest');
   const q = params.get('q') ?? '';
   const setQ = (v: string) => setParams((p) => { p.delete('page'); if (v) p.set('q', v); else p.delete('q'); return p; }, { replace: true });
-  const actors = actorsFor(useAuth().user);
+  const { user } = useAuth();
+  const actors = actorsFor(user);
   const { state, reload } = useAsync(() => api.qcPage({ page, sort, status: tab, search: q }), [page, sort, tab, q]);
   useQcRefresh(reload);
   // New trucks arrive from DataMan on their own; keep the queue current without a tap.
@@ -45,7 +47,9 @@ export function QcQueuePage() {
 
   return (
     <>
-      <PageHeader title="QC Queue" description={sort === 'oldest' ? 'Oldest truck at the top. Take samples in this order.' : undefined} />
+      <PageHeader title="QC Queue" description={sort === 'oldest'
+        ? can(user, 'qc.measure') ? 'Oldest truck at the top. Take samples in this order.' : 'Oldest truck at the top. Review decisions in this order.'
+        : undefined} />
       <ListCard>
         <ListToolbar>
           <Tabs label="QC status" active={tab} onSelect={(k) => setParams((p) => { p.delete('page'); if (k === 'pending') p.delete('tab'); else p.set('tab', k); return p; })}
@@ -64,9 +68,10 @@ export function QcQueuePage() {
             <TruckCardList>
               {rows.map(({ visit: v, latestRevision, lastReturnReason }) => (
                 <li key={v.id}>
-                  <TruckCard v={v} actors={actors} to={`/qc/inspect/${v.id}`} action={action[v.qcStatus] ?? 'Open'}
+                  <TruckCard v={v} actors={actors} to={`/qc/inspect/${v.id}`}
+                    action={v.qcStatus === 'pending' && !can(user, 'qc.measure') ? 'View inspection' : action[v.qcStatus] ?? 'Open'}
                     extra={<>
-                      {latestRevision ? <p className="text-[15px] text-muted">Revision <span className="font-mono">{latestRevision}</span> · arrived {relativeAge(v.arrivedAt ?? v.createdAt)}</p> : <p className="text-[15px] text-muted">Arrived {relativeAge(v.arrivedAt ?? v.createdAt)}</p>}
+                      {latestRevision ? <p className="text-[15px] text-muted">Revision <span className="font-mono">{latestRevision}</span> · arrived {v.arrivedAt ? relativeAge(v.arrivedAt) : 'time not recorded'}</p> : <p className="text-[15px] text-muted">Arrived {v.arrivedAt ? relativeAge(v.arrivedAt) : 'time not recorded'}</p>}
                       {lastReturnReason && <p className="mt-1 text-[15px] font-medium text-problem">Sent back: {lastReturnReason}</p>}
                     </>} />
                 </li>

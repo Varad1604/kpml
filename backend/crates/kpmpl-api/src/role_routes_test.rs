@@ -438,6 +438,29 @@ async fn audited_write_role_matrix(pool: PgPool) -> Result<(), Box<dyn std::erro
                     .add_header("cookie", &cookie).await;
                 pending_grn.assert_status_ok();
                 assert_eq!(pending_grn.json::<Value>()["data"]["total"], counts["grnPending"]);
+
+                let recent_id = Uuid::now_v7();
+                let older_id = Uuid::now_v7();
+                for (id, suffix, age) in [(recent_id, "recent", 0), (older_id, "older", 10)] {
+                    sqlx::query("INSERT INTO document_packages (id, package_ref, invoice_ref, supplier_display_name, created_by, created_at, updated_at)
+                        VALUES ($1, $2, $3, 'QA-R64-Date-Supplier', 'fixture', NOW() - ($4 * INTERVAL '1 day'), NOW())")
+                        .bind(id)
+                        .bind(format!("QA-R64-DATE-PKG-{suffix}"))
+                        .bind(format!("QA-R64-DATE-INV-{suffix}"))
+                        .bind(age)
+                        .execute(&pool)
+                        .await?;
+                }
+                let recent_packages = server.get("/api/v1/document-packages?page=1&search=QA-R64-DATE-PKG&sinceDays=1")
+                    .add_header("cookie", &cookie).await;
+                recent_packages.assert_status_ok();
+                assert_eq!(recent_packages.json::<Value>()["data"]["total"], 1);
+                let all_packages = server.get("/api/v1/document-packages?page=1&search=QA-R64-DATE-PKG")
+                    .add_header("cookie", &cookie).await;
+                all_packages.assert_status_ok();
+                assert_eq!(all_packages.json::<Value>()["data"]["total"], 2);
+                server.get("/api/v1/document-packages?page=1&sinceDays=2")
+                    .add_header("cookie", &cookie).await.assert_status(StatusCode::BAD_REQUEST);
             }
         }
         if *role == "gate" {

@@ -9,12 +9,14 @@ import { toneClasses, type UiTone } from '../ui/tone';
 import { stageLabel, truckStage, truckTone, type Actor } from './truckStage';
 import { cn } from '../ui/cn';
 import { isGrnBeforeQc, GRN_BEFORE_QC_LABEL } from '../../domain/grnBeforeQc';
+import { dataQualityWarnings, displayValue } from '../../domain/dataQuality';
 
 /** Vehicle number in a number-plate frame. */
 export function NumberPlate({ value, className }: { value: string; className?: string }) {
+  const plate = displayValue(value);
   // U9: a very long value is cut with an ellipsis instead of pushing the card off-screen.
   // Round 6.2: .plate is a flex box, so the ellipsis sits on an inner span with a width cap.
-  return <span className={cn('plate max-w-full min-w-0 text-[17px]', className)} title={value}>{' '}<span className="min-w-0 max-w-[16rem] truncate">{value.trim() ? value : 'Not recorded'}</span></span>;
+  return <span className={cn('plate max-w-full min-w-0 text-[17px]', className)} title={plate}>{' '}<span className="min-w-0 max-w-[16rem] truncate">{plate}</span></span>;
 }
 
 export type { Actor, TruckStage } from './truckStage';
@@ -34,7 +36,8 @@ export function TruckCard({ v, to, actors, chip, action, extra }: {
   extra?: ReactNode;
 }) {
   const tone = chip?.tone ?? truckTone(v, actors);
-  const gateEntry = v.officialGateEntryRef.trim() ? v.officialGateEntryRef : 'Not recorded';
+  const gateEntry = displayValue(v.officialGateEntryRef);
+  const qualityWarnings = dataQualityWarnings(v);
   const label = chip?.label ?? stageLabel[truckStage(v).stage];
   const body = (
     <div className={cn('grid gap-x-6 gap-y-2 rounded-xl border border-rule border-l-[6px] bg-surface p-4 shadow-sm transition-colors',
@@ -45,13 +48,14 @@ export function TruckCard({ v, to, actors, chip, action, extra }: {
         {' '}<span className="truncate font-mono text-[15px] text-muted">{gateEntry}</span>
       </div>
       <div className="min-w-0 text-[16px]">
-        <p className="truncate font-semibold text-ink" title={v.supplierDisplayName}>{v.supplierDisplayName}</p>
+        <p className="truncate font-semibold text-ink" title={displayValue(v.supplierDisplayName)}>{displayValue(v.supplierDisplayName)}</p>
         <p className="flex flex-wrap items-center gap-x-3 text-[15px] text-muted">
-          <span className="max-w-full truncate">{v.materialDisplayName}</span>
+          <span className="max-w-full truncate">{displayValue(v.materialDisplayName)}</span>
           {v.grossWeight && <><span aria-hidden className="text-faint">·</span>{' '}<span className="font-mono">{formatDecimal(v.grossWeight.value)} kg</span></>}
           <span aria-hidden className="text-faint">·</span>{' '}
-          <span className="inline-flex items-center gap-1"><Clock aria-hidden size={15} strokeWidth={1.75} />{when(v.arrivedAt ?? v.createdAt)}</span>
+          <span className="inline-flex items-center gap-1"><Clock aria-hidden size={15} strokeWidth={1.75} />{v.arrivedAt ? when(v.arrivedAt) : 'Arrival not recorded'}</span>
         </p>
+        {qualityWarnings.length > 0 && <p className="text-[14px] font-medium text-problem">DataMan data needs review</p>}
         {extra}
       </div>
       <div className="flex flex-wrap items-center gap-3 lg:justify-end">
@@ -62,7 +66,7 @@ export function TruckCard({ v, to, actors, chip, action, extra }: {
     </div>
   );
   if (!to) return body;
-  return <Link to={to} className="group block rounded-xl focus-visible:outline-3 focus-visible:outline-offset-2" aria-label={`${gateEntry} ${v.vehicleNumber.trim() ? v.vehicleNumber : 'Not recorded'}`}>{body}</Link>;
+  return <Link to={to} className="group block rounded-xl focus-visible:outline-3 focus-visible:outline-offset-2" aria-label={`${gateEntry} ${displayValue(v.vehicleNumber)}`}>{body}</Link>;
 }
 
 export function TruckCardList({ children }: { children: ReactNode }) {

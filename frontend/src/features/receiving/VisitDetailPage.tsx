@@ -11,6 +11,8 @@ import { hasRecordedGrn } from '../../domain/status';
 import { api } from '../../api';
 import { useAsync } from '../../hooks/useAsync';
 import { deriveNet, formatDecimal } from '../../domain/decimal';
+import { dataQualityWarnings, displayValue } from '../../domain/dataQuality';
+import { ApiError } from '../../api/errors';
 import { formatDateTime } from '../../lib/format';
 import { PageHeader, ReadOnlyItem, Section, kvGrid } from '../../components/ui/Layout';
 import { ErrorState, LoadingState } from '../../components/ui/States';
@@ -22,16 +24,26 @@ import { NoDeductionNotice, QcHistory } from '../qc/QcReadings';
 import { GrnReplacementPanel } from './GrnReplacementPanel';
 
 const kg = (q: { value: string; unit: string } | null) => (q ? formatDecimal(q.value) : null);
+const DETAIL_TIMEOUT_MS = 15_000;
+
+function loadVisitDetail(id: string) {
+  let timeout: number | undefined;
+  const detail = Promise.all([api.getVisit(id), api.getQcInspection(id).catch(() => null), api.getTimeline(id)])
+    .then(([visit, inspection, timeline]) => ({ visit, inspection, timeline }));
+  const timedOut = new Promise<never>((_, reject) => {
+    timeout = window.setTimeout(() => reject(new ApiError(
+      'NETWORK_UNAVAILABLE', 'Truck details took too long to load. Retry.', 0, {}, undefined, { timeout: true, read: true },
+    )), DETAIL_TIMEOUT_MS);
+  });
+  return Promise.race([detail, timedOut]).finally(() => window.clearTimeout(timeout));
+}
 
 /** Receiving entry detail — one shared record viewed by every permitted role. */
 export function VisitDetailPage() {
   const { id = '' } = useParams();
   const { user } = useAuth();
   const notice = (useLocation().state as { notice?: string } | null)?.notice;
-  const { state, reload } = useAsync(async () => {
-    const [visit, inspection, timeline] = await Promise.all([api.getVisit(id), api.getQcInspection(id).catch(() => null), api.getTimeline(id)]);
-    return { visit, inspection, timeline };
-  }, [id]);
+  const { state, reload } = useAsync(() => loadVisitDetail(id), [id]);
   useQcRefresh(reload);
   const crumbs = [{ label: 'Receiving Register', to: '/receiving' }, { label: 'Entry' }];
 
@@ -39,6 +51,7 @@ export function VisitDetailPage() {
   if (state.status === 'error') return <><PageHeader back="/home" title="Receiving entry" crumbs={crumbs} /><ErrorState error={state.error} onRetry={reload} /></>;
   const { visit: v, inspection, timeline } = state.data!;
   const net = deriveNet(v.grossWeight, v.tareWeight);
+  const gateEntry = displayValue(v.officialGateEntryRef);
   const latest = v.latestQcRevision === undefined ? inspection?.revisions.at(-1) : v.latestQcRevision;
   const submitted = latest?.state === 'submitted' ? latest : null;
   const status = latest && ['pending', 'submitted', 'in_progress'].includes(v.qcStatus)
@@ -47,17 +60,21 @@ export function VisitDetailPage() {
     ['pending', 'in_progress'].includes(status) ? 'No readings submitted' : 'Revision details unavailable.';
 
   const fu = can(user, 'gate.followup');
+  const qualityWarnings = dataQualityWarnings(v);
   return (
     <>
-      <PageHeader back="/home" mono title={v.officialGateEntryRef} crumbs={[{ label: 'Receiving Register', to: '/receiving' }, { label: v.officialGateEntryRef }]}
+      <PageHeader back="/home" mono title={gateEntry} crumbs={[{ label: 'Receiving Register', to: '/receiving' }, { label: gateEntry }]}
         status={<VisitStatusTags qc={status} exit={v.exitStatus} grn={v.grnStatus} />}
-        description={<><span className="font-mono text-ink">{v.vehicleNumber}</span> · {v.supplierDisplayName} · {v.materialDisplayName}</>}
+        description={<><span className="font-mono text-ink">{displayValue(v.vehicleNumber)}</span> · {displayValue(v.supplierDisplayName)} · {displayValue(v.materialDisplayName)}</>}
         actions={<>
           {can(user, 'receiving.edit') && v.exitStatus === 'on_premises' && <ButtonLink to={`/receiving/${v.id}/correct`} variant="ghost">Correct details</ButtonLink>}
           {can(user, 'qc.measure') && ['pending', 'in_progress', 'returned', 'submitted'].includes(v.qcStatus) && <ButtonLink to={`/qc/inspect/${v.id}`} variant={fu ? 'ghost' : 'primary'}>{v.qcStatus === 'submitted' ? (can(user, 'qc.decide') ? 'Record QC decision' : 'View QC') : 'Open QC inspection'}</ButtonLink>}
           {fu && <ButtonLink to={`/gate/follow-up/${v.id}`}>Tare, exit, GRN</ButtonLink>}
         </>} />
       {notice && <Alert tone="success" className="mb-8">{notice}</Alert>}
+      {qualityWarnings.length > 0 && <Alert tone="warning" title="DataMan data needs review" className="mb-8">
+        <ul className="list-disc pl-5">{qualityWarnings.map((warning) => <li key={warning}>{warning}</li>)}</ul>
+      </Alert>}
       {isGrnBeforeQc(v) && <Alert tone="warning" title={GRN_BEFORE_QC_LABEL} className="mb-8">{GRN_BEFORE_QC_TEXT}</Alert>}
       <DataManNotice v={v} onRetry={reload} />
       <GrnReplacementPanel v={v} onDecided={() => reload()} onReload={reload} className="mb-8" />
@@ -84,11 +101,11 @@ export function VisitDetailPage() {
           <Section title="Gate entry">
             <dl className={kvGrid}>
               <ReadOnlyItem label="Gate Entry No." value={v.officialGateEntryRef} mono />
-              <ReadOnlyItem label="Vehicle No." value={v.vehicleNumber} mono />
-              <ReadOnlyItem label="Supplier" value={v.supplierDisplayName} />
-              <ReadOnlyItem label="Material" value={v.materialDisplayName} />
-              <ReadOnlyItem label="Challan No." value={v.challanRef ?? '—'} mono />
-              <ReadOnlyItem label="PO No." value={v.poRef ?? '—'} mono />
+              <ReadOnlyItem label="Vehicle No." value={displayValue(v.vehicleNumber)} mono />
+              <ReadOnlyItem label="Supplier" value={displayValue(v.supplierDisplayName)} />
+              <ReadOnlyItem label="Material" value={displayValue(v.materialDisplayName)} />
+              <ReadOnlyItem label="Challan No." value={displayValue(v.challanRef)} mono />
+              <ReadOnlyItem label="PO No." value={displayValue(v.poRef)} mono />
               <ReadOnlyItem label="Arrival time" value={v.arrivedAt ? <span className="font-mono">{formatDateTime(v.arrivedAt)}</span> : 'Not recorded'} />
               <ReadOnlyItem label="Entered by" value={<>{historyLabel(v.createdBy)} · <span className="font-mono text-[15px]">{formatDateTime(v.createdAt)}</span></>} />
               {v.notes && <ReadOnlyItem label="Remarks" value={historyDetail(v.notes)} />}

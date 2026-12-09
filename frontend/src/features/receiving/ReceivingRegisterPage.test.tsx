@@ -76,3 +76,14 @@ it('replaces count placeholders with a retryable error when tab totals fail', as
   expect(screen.queryByText('…')).toBeNull();
   expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
 });
+
+it('uses singular truck wording for a one-row register total', async () => {
+  auth.current = user(['gate']);
+  mocks.listVisits.mockImplementation(async ({ pageSize }) => ({
+    data: [], page: 1, pageSize: pageSize ?? 50, total: 1,
+  }));
+  openRegister('?view=all');
+
+  expect(await screen.findByText((_, element) => element?.textContent?.trim() === '1 truck')).toBeTruthy();
+  expect(screen.queryByText((_, element) => element?.textContent?.trim() === '1 trucks')).toBeNull();
+});

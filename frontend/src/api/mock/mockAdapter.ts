@@ -248,9 +248,16 @@ function checkPackageVisits(db: MockDb, visitIds: string[], fields: Record<strin
   }
 }
 
+function istDateWindowStart(days: number, now = new Date()): number {
+  const ist = new Date(now.getTime() + 330 * 60_000);
+  return Date.UTC(ist.getUTCFullYear(), ist.getUTCMonth(), ist.getUTCDate()) - 330 * 60_000 - (days - 1) * 86_400_000;
+}
+
 function mockWorkPage<T>(rows: T[], q: import('../ReceivingApi').WorkQuery, fields: (item: T) => Record<string, string>) {
   const counts: Record<string, number> = {};
+  const dateStart = q.sinceDays ? istDateWindowStart(q.sinceDays) : undefined;
   const matches = rows.map(item => ({item, keys: fields(item)})).filter(({keys}) =>
+    (dateStart === undefined || Date.parse(keys.date ?? '') >= dateStart) &&
     (keys.search ?? [keys.vehicle, keys.gateEntry, keys.supplier].join(' ')).toLowerCase().replace(/\s+/g, ' ').includes((q.search ?? '').trim().toLowerCase().replace(/\s+/g, ' ')));
   for (const {keys} of matches) counts[keys.status!] = (counts[keys.status!] ?? 0) + 1;
   const selected = matches.filter(({keys}) => !q.status || q.status.split(',').includes(keys.status!));

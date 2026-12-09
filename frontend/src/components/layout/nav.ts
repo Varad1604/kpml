@@ -1,4 +1,33 @@
 import type { Capability } from '../../auth/permissions';
+import type { RoleCode } from '../../domain/types';
+
+export interface RoleQueueLink {
+  label: string;
+  to: string;
+}
+
+const roleQueues: Record<RoleCode, RoleQueueLink[]> = {
+  gate: [{ label: 'Gate queue', to: '/gate' }],
+  gate_doc: [{ label: 'Document packages', to: '/documents' }],
+  gate_doc_authority: [
+    { label: 'Gate queue', to: '/gate' },
+    { label: 'Document packages', to: '/documents' },
+    { label: 'GRN approvals', to: '/approvals/grn-replacements' },
+  ],
+  qc: [{ label: 'QC queue', to: '/qc' }],
+  qc_reviewer: [{ label: 'Awaiting QC decision', to: '/qc?tab=submitted' }],
+  qc_manager: [{ label: 'Awaiting QC decision', to: '/qc?tab=submitted' }],
+  plant_head: [{ label: 'QC decision queue', to: '/qc?tab=submitted' }],
+  ho: [{ label: 'Head Office inbox', to: '/head-office' }],
+  accountant: [{ label: 'Accounting queue', to: '/accounting' }],
+  head_accountant: [{ label: 'Accounting queue', to: '/accounting' }],
+  admin: [{ label: 'User administration', to: '/admin/users' }],
+};
+
+export function roleQueueLinks(roles: RoleCode[]): RoleQueueLink[] {
+  const links = roles.flatMap((role) => roleQueues[role]);
+  return [...new Map(links.map((link) => [link.to, link])).values()];
+}
 
 export interface NavItem {
   to: string;

@@ -98,9 +98,12 @@ export function HomePage() {
                 <span className="flex min-w-0 flex-1 flex-col gap-1">
                   <span className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-[20px] font-semibold leading-snug text-ink">{card.title}</span>
-                    {n !== undefined && card.countText && (
-                      <span className={cn('rounded-full px-3 py-1 text-[15px] font-semibold tabular',
-                        hot ? 'bg-brand-600 text-white' : 'bg-paper-deep text-ink-soft')}>{card.countText(n)}</span>
+                    {card.countText && (
+                      <span aria-label={n === undefined ? (counts.state.status === 'loading' ? 'Loading count' : 'Count unavailable') : undefined}
+                        className={cn('min-w-20 rounded-full px-3 py-1 text-center text-[15px] font-semibold tabular',
+                          hot ? 'bg-brand-600 text-white' : 'bg-paper-deep text-ink-soft')}>
+                        {n === undefined ? (counts.state.status === 'loading' ? '…' : '—') : card.countText(n)}
+                      </span>
                     )}
                   </span>
                   <span className="text-[16px] text-muted">{card.desc}</span>

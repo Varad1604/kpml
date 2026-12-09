@@ -39,3 +39,54 @@ Local verification completed: backend 85 passed (including 22 disposable-Postgre
 
 ## Regression (must still hold)
 S7-1 duplicate truck 409; R8-2 DH0Gate 422; S7-3 gate invoice download 403; CSV formula prefix '; DataMan down 503; 30 MB upload 413; Approve N/A note 10-300.
+
+## QA-09Dec Batch 2+3 (local fix; redeploy before live sign-off)
+
+| ID | How to verify | Expected result |
+|---|---|---|
+| QC-STATE | Open a pending inspection and an unknown `#/qc/inspect/<id>` | Pending QC does not claim a decision was recorded; an unknown ID shows “QC inspection not found”. |
+| QC-ROLE | Sign in as QC Operator and submit readings; inspect the decision hint and role menu as QC Reviewer | Reviewer title is not merged with QC Manager; reviewer sees the decision queue and no grant changes. |
+| WEIGHT | Enter negative, zero, over-100,000, and malformed weights; repeat invalid loaded weight with DataMan selected | Each case has a case-appropriate error; invalid DataMan input is not called “no loaded weight yet”. |
+| SUPPLIER | Start a DataMan receiving entry with an unapproved supplier and choose the correction action | The app requires a reason and saves the corrected receiving record; DataMan is unchanged. |
+| COUNTS | Seed or locate rows in Waiting for QC, Waiting for tare, and GRN pending; compare Home, list totals/tabs, and Overview | Each status uses the same definition and matching count across surfaces. |
+| ACCOUNTING | Open Overview with no accounting work and with posted bills | “In accounting” and “Bills posted” always render a number, including `0`. |
+| APPROVALS | Sign in as `gate_doc_authority` and `ho`; open `#/approvals/grn-replacements`, then test a role without `erp.plant_head_approval` | Only capability holders see/open the queue; decisions require a 10–300 character reason and the queue updates. |
+
+## QA-09Dec Batch 4 (local fix; redeploy before live sign-off)
+
+| ID | How to verify | Expected result |
+|---|---|---|
+| DATE/SORT | On Register, compare Today around midnight in Asia/Kolkata; choose Newest for visits with different arrival times and tied arrival times | Today uses IST calendar boundaries; newest is arrival descending, gate-entry ascending for ties. |
+| PAGE | Open `#/receiving?page=0`, `page=-2`, `page=abc`, and an out-of-range page | UI loads a valid page and rewrites the hash URL; API still responds 400 to invalid page values. |
+| URL/BACK | Set Register tab, sort, date, search and page; refresh and use browser Back/Forward | URL state is restored; browser Back returns to the preceding filter state. Wizard navigation still triggers the leave-page guard. |
+| TAB-COUNTS | Apply a search and date filter, compare selected tab count with footer total; simulate a failed count request | Counts match the filtered list; failures show a retry action and never remain as an ellipsis. |
+| DRAFTS | Enter New Receiving and QC values, refresh, restore; sign out on a shared device | Drafts are keyed to user and visit, restore correctly, clear after successful submit/sign-out, and wizard Back preserves Step 1. |
+| ACCESS | Open a route blocked for the signed-in role | “You don't have access” is displayed instead of a silent redirect. |
+| SIGN-OUT | Sign out from a populated list, then press browser Back | Sign-in is shown; protected data is not rendered. |
+
+## QA-09Dec Batch 5 (local fix; redeploy before live sign-off)
+
+| ID | How to verify | Expected result |
+|---|---|---|
+| DATA-HYGIENE | Open DataMan-sourced examples with supplier code/missing material or weight, `WASTE PAPER\``, `BY HAND`, and no arrival time | Each malformed record is flagged for review, source data is not modified, visible values are trimmed, and blanks have placeholders. |
+| QC-WORDING | Open QC pending queue as `qc_reviewer` and `qc_manager`, then as a measuring QC role | Reviewer sees review wording and “View inspection”; a measuring role sees “Take sample”. |
+| PLURAL | Filter Register to exactly one result | Footer says “1 truck”, not “1 trucks”. |
+| HOME-COUNTS | Open Home on first load and when the count request fails | Count badges reserve their space while loading; failed counts resolve to an unavailable marker rather than a permanent spinner/ellipsis. |
+| DETAIL-RETRY | Simulate a truck detail request that does not return | After at most 15 seconds show a timeout error and Retry; retry issues a fresh read. |
+| DOCUMENT-FILTERS | Search packages by package/invoice/supplier and filter Created in to Today/7/30/90 days | Search, date window, tab counts, and footer total agree; Today uses Asia/Kolkata boundaries. |
+| ROLE-QUEUES | Open the account menu for each operational role | Menu links to the queue(s) assigned to that role; opening links does not grant additional access. |
+| SIGN-IN-PROFILE | In browser DevTools, record a hard reload’s `GET /auth/me` separately from `POST /auth/login` and the time to Home | Report each duration separately. No client auth timeout or session behavior was changed in this batch. |
+
+## Required cross-batch regression
+
+| ID | How to verify | Expected result |
+|---|---|---|
+| REG-PICKER | Open `#/receiving/new`, choose a DataMan entry | Picker loads; gate entry, vehicle and arrival are filled and tagged DataMan; “Filled from DataMan” appears. |
+| REG-HEALTH | GET `/api/v1/health` | Database, DataMan, documentStore and virusScanner fields remain present. |
+| REG-AUTH | Call protected API without session; submit login without `X-Requested-With` | Protected API returns 401; login returns 403. |
+| REG-QC | Submit negative, blank, and non-numeric QC readings | Each is rejected. |
+| REG-SEARCH | Search by vehicle, gate entry and supplier; try SQL/injection strings | Valid searches work; injection strings are treated as inert text. |
+| REG-ROUTES | Open an unknown route, signed-out deep link, and sign out then Back | Unknown route says “Page not found”; deep link goes to sign-in; Back after sign-out reveals no data. |
+| REG-ROLES | Try QC role on Gate routes and Gate role on `#/qc` | Capability guard blocks each disallowed route with the access-denied message. |
+| REG-HOME | Compare “Let truck out”, “Enter GRN No.”, “Documents to prepare”, and “Corrections asked by HO” cards with their lists | Each card and corresponding list agree. |
+| REG-WIZARDS | Open New Package without selecting a truck; navigate away from New Receiving/QC mid-edit | Next is blocked without a truck; unsaved wizard changes trigger the leave guard. |

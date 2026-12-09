@@ -18,6 +18,7 @@ import { can } from '../../auth/permissions';
 import { docCategoryMeta, statusMeta } from '../../domain/status';
 import type { DocumentPackageView, PackageStatus, ReceivingVisit } from '../../domain/types';
 import { relativeAge } from '../../lib/format';
+import { displayValue } from '../../domain/dataQuality';
 import { Card, ListCard, ListToolbar, PageHeader, TableWrap, ViewLink } from '../../components/ui/Layout';
 import { StatusLine } from '../../components/ui/StatusTag';
 import { Tabs } from '../../components/ui/Tabs';
@@ -36,6 +37,7 @@ import { buildTracker, journeyFromPackage } from '../../domain/journey';
 import { GateArrivals } from './GateArrivals';
 import { ChecklistNotice, Checklist, CorrectionList, ErpPanel, LinkedVisits, PackageFacts, PackageStatusTag, dataManGrnApproval } from './shared';
 import { missingCount } from './packageCounts';
+import { SearchBox } from '../../components/ui/SearchBox';
 
 const tabs: { key: string; label: string; states: PackageStatus[] }[] = [
   // F-28 (v0.8.5): "Check and send" opens its own tab instead of the same list as "Documents to prepare".
@@ -53,17 +55,46 @@ export function PackagesPage() {
   const [params, setParams] = useSearchParams();
   const tab = tabs.find((t) => t.key === params.get('tab')) ?? tabs[0]!;
   const { page, sort, controls } = useWorkPaging('newest');
-  const { state, reload } = useAsync(() => api.packagePage({ page, sort, status: tab.states.join(',') }), [page, sort, tab]);
+  const search = params.get('q') ?? '';
+  const searchDays = Number(params.get('days'));
+  const sinceDays = [1, 7, 30, 90].includes(searchDays) ? searchDays : undefined;
+  const { state, reload } = useAsync(() => api.packagePage({
+    page, sort, status: tab.states.join(','), search, ...(sinceDays ? { sinceDays } : {}),
+  }), [page, sort, tab, search, sinceDays]);
   useAutoRefresh(reload);
   const counts = state.data?.counts ?? {};
   const rows = state.data?.data ?? [];
+  const updateQuery = (key: 'q' | 'days', value: string) => setParams((p) => {
+    if (value) p.set(key, value); else p.delete(key);
+    p.delete('page');
+    return p;
+  }, { replace: key === 'q' });
   return (
     <>
       <PageHeader title="Document Packages" description="One package per supplier invoice, sent to Head Office as PDFs." actions={<ButtonLink to="/documents/new">New package</ButtonLink>} />
       <ListCard>
         <ListToolbar>
-          <Tabs label="Package status" active={tab.key} onSelect={(k) => setParams({ tab: k })}
+          <Tabs label="Package status" active={tab.key} onSelect={(k) => setParams((p) => {
+            if (k === tabs[0]?.key) p.delete('tab'); else p.set('tab', k);
+            p.delete('page');
+            return p;
+          })}
             items={tabs.map((t) => ({ key: t.key, label: t.label, count: state.data ? t.states.reduce((sum, status) => sum + (counts[status] ?? 0), 0) : null }))} />
+          <div className="flex flex-wrap items-end gap-x-5 gap-y-2 py-2">
+            <SearchBox id="package-search" value={search} onChange={(value) => updateQuery('q', value)}
+              label="Search package, invoice or supplier" placeholder="Search package, invoice or supplier" />
+            <label className="flex flex-col gap-1 pb-1 text-[15px] text-muted">
+              Created in
+              <select aria-label="Packages created in" className="min-h-10 rounded-lg border border-rule bg-surface px-2 text-ink"
+                value={sinceDays ?? 0} onChange={(e) => updateQuery('days', Number(e.target.value) ? e.target.value : '')}>
+                <option value={1}>Today</option>
+                <option value={7}>Last 7 days</option>
+                <option value={30}>Last 30 days</option>
+                <option value={90}>Last 90 days</option>
+                <option value={0}>All time</option>
+              </select>
+            </label>
+          </div>
         </ListToolbar>
         {controls(state.data?.total)}
         {state.status === 'loading' && !state.data && <LoadingState />}
@@ -92,7 +123,7 @@ export function PackageTable({ rows, to }: { rows: DocumentPackageView[]; to: (p
             return (
               <tr key={p.id}>
                 <td className="nowrap"><Link to={to(p)} className="lnk font-mono">{p.packageRef}</Link></td>
-                <td>{p.supplierDisplayName}</td>
+                <td>{displayValue(p.supplierDisplayName)}</td>
                 <td className="nowrap font-mono text-[15px]">{p.invoiceRef ?? '—'}</td>
                 <td className="font-mono text-[15px]">{p.visits.map((v) => v.officialGateEntryRef).join(', ')}</td>
                 <td><PackageStatusTag p={p} /></td>
