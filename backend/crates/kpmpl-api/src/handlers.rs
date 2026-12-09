@@ -6209,6 +6209,13 @@ pub async fn readyz() -> Response {
     ok(json!({"status": "ok"}))
 }
 
+fn build_info() -> serde_json::Value {
+    json!({
+        "sha": env!("KPMPL_BUILD_SHA"),
+        "builtAt": env!("KPMPL_BUILD_TIME"),
+    })
+}
+
 /// GET /api/v1/health (R3-L4): no sign-in, no secrets. 200 when the database,
 /// the document store and the virus scanner (incl. its EICAR self-test) are
 /// all fine, 503 otherwise, so an uptime monitor can alert on it.
@@ -6231,6 +6238,7 @@ pub async fn health(State(state): State<Arc<AppState>>) -> Response {
         "database": if db { "ok" } else { "down" },
         "virusScanner": scanner,
         "documentStore": if docs { "ok" } else { "down" },
+        "build": build_info(),
         "time": chrono::Utc::now(),
     });
     let mut response = axum::Json(body).into_response();
@@ -6238,6 +6246,22 @@ pub async fn health(State(state): State<Arc<AppState>>) -> Response {
         *response.status_mut() = axum::http::StatusCode::SERVICE_UNAVAILABLE;
     }
     response
+}
+
+#[cfg(test)]
+mod build_info_tests {
+    use super::build_info;
+
+    #[test]
+    fn build_identity_is_injected_and_utc() {
+        let build = build_info();
+        assert!(build["sha"].as_str().is_some_and(|sha| {
+            (7..=40).contains(&sha.len()) && sha.bytes().all(|byte| byte.is_ascii_hexdigit())
+        }));
+        let built_at = build["builtAt"].as_str().expect("build time");
+        assert!(chrono::DateTime::parse_from_rfc3339(built_at).is_ok());
+        assert!(built_at.ends_with('Z'));
+    }
 }
 
 /// V-2 / U7: QC spec limits. KPMPL (questionnaire A6): the moisture limit is

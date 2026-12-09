@@ -12,3 +12,5 @@ interface ImportMetaEnv {
 interface ImportMeta {
   readonly env: ImportMetaEnv;
 }
+declare const __KPMPL_BUILD_SHA__: string;
+declare const __KPMPL_BUILD_TIME__: string;

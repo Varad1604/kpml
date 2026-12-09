@@ -39,3 +39,6 @@ windows-service = { workspace = true }
 [dev-dependencies]
 axum-test = "20.0.0"
 serde_json = { workspace = true }
+
+[build-dependencies]
+chrono = { workspace = true }
