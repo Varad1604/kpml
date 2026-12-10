@@ -1034,6 +1034,10 @@ pub async fn get_visit(
             let doc_roles = authorize(&user, "docs.prepare").is_ok();
             let (prefill, invoice) = tokio::join!(
                 async {
+                    #[cfg(test)]
+                    if state.test_gate_prefills.get(&visit.official_gate_entry_ref).is_some_and(|value| value.is_null()) {
+                        return json!({"status": "not_found", "data": null});
+                    }
                     match &state.erp {
                         Some(erp) if authorize(&user, "erp.visit.sources").is_ok() => {
                             match tokio::time::timeout(PREFILL_LIMIT, erp.gate_prefill(&visit.official_gate_entry_ref)).await {
@@ -1072,15 +1076,6 @@ pub async fn get_visit(
                     }
                 },
             );
-            // Trucks the sync engine created must still exist in DataMan.
-            if visit.created_by == "erp_automation" {
-                match prefill["status"].as_str() {
-                    Some("not_found") => return err(ApiError::new("ERP_NOT_FOUND", "This gate entry is no longer available in DataMan.", 404)),
-                    Some("available") => {}
-                    _ if state.erp.is_none() => return err(ApiError::new("ERP_UNAVAILABLE", "DataMan is unavailable.", 503)),
-                    _ => {}
-                }
-            }
             // DataMan is the source of truth: whatever it holds for this gate entry is shown,
             // for every role and every screen. Values DataMan does not hold yet keep what the
             // app has (a manual override with its reason, or empty).

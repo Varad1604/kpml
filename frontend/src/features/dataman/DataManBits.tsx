@@ -39,6 +39,11 @@ const partNames: Record<string, string> = {
 export function DataManNotice({ v, onRetry }: { v: Pick<ReceivingVisit, 'dataMan'>; onRetry?: () => void }) {
   const dm = v.dataMan;
   if (!dm) return null;
+  if (dm.status === 'not_found') return (
+    <Alert tone="warning" title="DataMan data needs review" className="mb-6">
+      This gate entry was not found in DataMan. The details below come from the local record.
+    </Alert>
+  );
   const retry = onRetry && <Button size="sm" variant="secondary" className="mt-2" onClick={onRetry}>Read DataMan again</Button>;
   if (dm.status === 'unavailable') {
     return (

@@ -8,6 +8,29 @@ use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore = "requires disposable PostgreSQL"]
+async fn imported_visit_opens_when_dataman_has_no_gate_entry(pool: PgPool) -> TestResult {
+    let reference = "QA missing gate entry";
+    let id: Uuid = sqlx::query_scalar("INSERT INTO receiving_visits
+        (official_gate_entry_ref,vehicle_number,supplier_display_name,material_display_name,created_by)
+        VALUES ($1,'MH04HD8770','HO4231','','erp_automation') RETURNING id")
+        .bind(reference).fetch_one(&pool).await?;
+    let server = super::r10_plate_test::server_with_prefills(
+        &pool, &std::env::temp_dir().join(format!("kpmpl-r11-{id}")),
+        [(reference.to_owned(), Value::Null)].into(),
+    );
+    let cookie = login_as(&server, &pool, "missing-gate-qc", "qc").await?;
+    let response = server.get(&format!("/api/v1/receiving-visits/{id}"))
+        .add_header("cookie", &cookie).await;
+    response.assert_status_ok();
+    let data = &response.json::<Value>()["data"];
+    assert_eq!(data["id"], id.to_string());
+    assert_eq!(data["supplierDisplayName"], "HO4231");
+    assert_eq!(data["dataMan"]["status"], "not_found");
+    Ok(())
+}
+
 fn server(pool: &PgPool) -> TestServer {
     server_for(pool, &std::env::temp_dir().join(format!("kpmpl-r11-{}", Uuid::now_v7())))
 }

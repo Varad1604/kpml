@@ -8,13 +8,17 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 pub(super) fn server_for(pool: &PgPool, root: &std::path::Path) -> TestServer {
+    server_with_prefills(pool, root, Default::default())
+}
+
+pub(super) fn server_with_prefills(pool: &PgPool, root: &std::path::Path, test_gate_prefills: std::collections::HashMap<String, Value>) -> TestServer {
     let state = Arc::new(AppState {
         package_allows_handwritten_grn: false,
         overview_roles: super::handlers::overview_roles(None),
         pool: pool.clone(),
         dataman_url: None,
         erp: None,
-        test_gate_prefills: std::collections::HashMap::new(),
+        test_gate_prefills,
         erp_automation: None,
         clamav: kpmpl_infra::clamav::ClamAvClient::new("127.0.0.1:3310".to_string(), std::time::Duration::from_secs(3)),
         docs: kpmpl_infra::docstore::DocumentStore::new(root),
