@@ -44,7 +44,7 @@ try {
 $cookie = ([string]$login -split ';', 2)[0]
 if (-not $cookie.StartsWith('__Host-kpmpl_sid=')) { throw 'Sign-in did not return a session.' }
 $accountNames = @('gate-operator', 'qc-inspector', 'qc-reviewer', 'document-operator',
-    'document-authority', 'head-office', 'accountant', 'integration-admin')
+    'document-authority', 'head-office', 'accountant', 'integration-admin', 'plant-head')
 $null = $client.DefaultRequestHeaders.TryAddWithoutValidation('Cookie', $cookie)
 $users = (Invoke-IntegrationRequest 'GET' '/admin/users').data
 $accounts = @{}

@@ -35,6 +35,10 @@ fn main() -> Result<(), BoxError> {
         return winsvc::run_as_service();
     }
     let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|arg| arg == "--check-provisioned-credentials") {
+        let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+        return rt.block_on(check_provisioned_credentials());
+    }
     if let Some(pos) = args.iter().position(|a| a == "--create-admin") {
         let username = match args.get(pos + 1) {
             Some(u) if !u.starts_with("--") => u.clone(),
@@ -47,6 +51,50 @@ fn main() -> Result<(), BoxError> {
     rt.block_on(run(async {
         let _ = tokio::signal::ctrl_c().await;
     }))
+}
+
+async fn check_provisioned_credentials() -> Result<(), BoxError> {
+    let database_url = std::env::var("DATABASE_URL")?;
+    let pool = sqlx::PgPool::connect(&database_url).await?;
+    let accounts = sqlx::query_as::<_, (String, String, String)>(
+        "SELECT username, password_hash, password_salt FROM users WHERE NOT synthetic ORDER BY username",
+    )
+    .fetch_all(&pool)
+    .await?;
+    check_credential_rows(&accounts)
+}
+
+fn check_credential_rows(accounts: &[(String, String, String)]) -> Result<(), BoxError> {
+    use argon2::{password_hash::PasswordHash, Algorithm, Params, Version};
+
+    if accounts.is_empty() {
+        return Err("No provisioned accounts found.".into());
+    }
+    let invalid: Vec<_> = accounts.iter().filter(|(_, hash, salt)| {
+        salt.trim().is_empty() || !PasswordHash::new(hash).is_ok_and(|parsed| {
+            Algorithm::try_from(parsed.algorithm).is_ok()
+                && parsed.version.is_none_or(|version| Version::try_from(version).is_ok())
+                && Params::try_from(&parsed).is_ok()
+                && parsed.salt.is_some_and(|salt| salt.decode_b64(&mut [0; 64]).is_ok())
+                && parsed.hash.is_some()
+        })
+    }).map(|(username, _, _)| username.as_str()).collect();
+    if !invalid.is_empty() {
+        return Err(format!("Missing or invalid credentials for: {}", invalid.join(", ")).into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn provisioning_check_rejects_blank_and_malformed_credentials() {
+    let account = |hash: &str, salt: &str| ("plant-head".into(), hash.into(), salt.into());
+    let hash = auth::hash_password("Test fixture credential", "unused").unwrap();
+    assert!(check_credential_rows(&[account(&hash, "present")]).is_ok());
+    for row in [account("", ""), account("malformed", "present"), account(&hash, " ")] {
+        let error = check_credential_rows(&[row]).unwrap_err().to_string();
+        assert_eq!(error, "Missing or invalid credentials for: plant-head");
+    }
 }
 
 /// One-time bootstrap: creates an admin with a random temporary password that
