@@ -4,12 +4,13 @@ import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { visit } from '../../test/fixtures081';
 import { QcQueuePage } from './QcQueuePage';
+import type * as ApiModule from '../../api';
 
 const current = vi.hoisted(() => ({ user: { id: 'reviewer', username: 'reviewer', displayName: 'QC Reviewer', active: true, roles: ['qc_reviewer'] } }));
 const qcPage = vi.hoisted(() => vi.fn());
 vi.mock('../../auth/AuthContext', () => ({ useAuth: () => current }));
 vi.mock('../../api', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../api')>();
+  const actual = await importOriginal<typeof ApiModule>();
   return { ...actual, api: { ...actual.api, qcPage } };
 });
 

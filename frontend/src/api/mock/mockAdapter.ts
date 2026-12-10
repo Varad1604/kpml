@@ -5,7 +5,7 @@
  * beyond what 06 states; every rule that is not client-confirmed is commented with its
  * decision ID and labelled in the UI as a prototype assumption.
  */
-import type { PackageAction, ReceivingApi, VersionedWrite, WriteOptions } from '../ReceivingApi';
+import type { PackageAction, ReceivingApi, VersionedWrite, WorkQuery, WriteOptions } from '../ReceivingApi';
 import type { AccountingAction } from '../../domain/types';
 import { ApiError } from '../errors';
 import { journeyFromPackage } from '../../domain/journey';
@@ -255,7 +255,7 @@ function istDateWindowStart(days: number, now = new Date()): number {
   return Date.UTC(ist.getUTCFullYear(), ist.getUTCMonth(), ist.getUTCDate()) - 330 * 60_000 - (days - 1) * 86_400_000;
 }
 
-function mockWorkPage<T>(rows: T[], q: import('../ReceivingApi').WorkQuery, fields: (item: T) => Record<string, string>) {
+function mockWorkPage<T>(rows: T[], q: WorkQuery, fields: (item: T) => Record<string, string>) {
   const counts: Record<string, number> = {};
   const dateStart = q.sinceDays ? istDateWindowStart(q.sinceDays) : undefined;
   const matches = rows.map(item => ({item, keys: fields(item)})).filter(({keys}) =>

@@ -8,9 +8,9 @@ import { visit, user } from '../../test/fixtures081';
 const session = vi.hoisted((): { role: 'gate' | 'gate_doc' } => ({ role: 'gate' }));
 vi.mock('../../auth/AuthContext', () => ({ useAuth: () => ({user: user([session.role])}) }));
 vi.mock('../../api', () => ({ api: {
-  getVisit: async () => ({ ...visit({ qcStatus: 'submitted' }), latestQcRevision: { revision: 2, state: 'submitted' } }),
-  getQcInspection: async () => { throw new Error('Forbidden'); },
-  getTimeline: async () => [],
+  getVisit: () => Promise.resolve({ ...visit({ qcStatus: 'submitted' }), latestQcRevision: { revision: 2, state: 'submitted' } }),
+  getQcInspection: () => Promise.reject(new Error('Forbidden')),
+  getTimeline: () => Promise.resolve([]),
 } }));
 
 it('shows the submitted revision when detailed readings are unavailable', async () => {
