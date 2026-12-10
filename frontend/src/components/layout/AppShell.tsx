@@ -4,7 +4,7 @@ import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-do
 import { ChevronDown, House, KeyRound, LogOut, Menu, UserRound, X } from 'lucide-react';
 import { useAuth } from '../../auth/AuthContext';
 import { CHANGE_PASSWORD_PATH } from '../../auth/guards';
-import { can, roleLabel } from '../../auth/permissions';
+import { accountDisplayName, can, roleLabel } from '../../auth/permissions';
 import { config } from '../../config';
 import { navItems, roleQueueLinks } from './nav';
 import { PrototypeBanner } from './PrototypeBanner';
@@ -109,7 +109,7 @@ export function AppShell() {
           </Link>
           {isAdmin && <AdminMenu items={items} />}
           <div className="ml-auto flex min-w-0 items-center gap-1 sm:gap-2">
-            {user && <AccountMenu name={user.displayName} roles={roles} queues={queues} />}
+            {user && <AccountMenu name={accountDisplayName(user)} roles={roles} queues={queues} />}
             <button type="button" aria-label="Sign out" onClick={signOut}
               className="flex min-h-11 items-center gap-2 rounded-lg px-3 text-[16px] font-medium text-white hover:bg-white/10">
               <LogOut aria-hidden size={20} strokeWidth={1.75} /><span className="hidden sm:inline">Sign out</span>

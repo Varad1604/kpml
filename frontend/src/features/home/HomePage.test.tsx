@@ -18,6 +18,16 @@ afterEach(() => {
   auth.current = null;
 });
 
+it.each([
+  ['QC Reviewer / Manager', 'QC Reviewer'],
+  ['Asha Reviewer', 'Asha Reviewer'],
+])('shows the correct name for a reviewer whose saved name is %s', (displayName, expected) => {
+  auth.current = { ...user(['qc_reviewer']), username: 'qc-reviewer', displayName };
+  mocks.qcPage.mockResolvedValue({ counts: {} });
+  render(<MemoryRouter><HomePage /></MemoryRouter>);
+  expect(screen.getByText(new RegExp(`, ${expected}$`))).toBeTruthy();
+});
+
 it('matches the Pending tab count for QC work', async () => {
   auth.current = user(['qc']);
   mocks.qcPage.mockResolvedValue({

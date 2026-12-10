@@ -4,7 +4,7 @@ import { api } from '../../api';
 import { listRecentVisits, WORK_WINDOW_DAYS } from '../../api/listAll';
 import { useAsync } from '../../hooks/useAsync';
 import { useAuth } from '../../auth/AuthContext';
-import { can, roleLabel } from '../../auth/permissions';
+import { accountDisplayName, can, roleLabel } from '../../auth/permissions';
 import type { User, VisitCounts } from '../../domain/types';
 import { isToday } from '../../lib/format';
 import { cn } from '../../components/ui/cn';
@@ -79,7 +79,7 @@ export function HomePage() {
   return (
     <div className="mx-auto max-w-5xl">
       <header className="mb-8">
-        <p className="text-[17px] text-muted">{hello()}, {user.displayName}</p>
+        <p className="text-[17px] text-muted">{hello()}, {accountDisplayName(user)}</p>
         <h1 className="mt-1 text-[30px] font-semibold leading-tight tracking-[-0.01em] text-ink">What do you want to do?</h1>
         <p className="mt-1 text-[16px] text-muted">{user.roles.map((r) => roleLabel[r]).join(' · ')}</p>
       </header>

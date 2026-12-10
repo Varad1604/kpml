@@ -88,6 +88,13 @@ export const roleLabels: Record<RoleCode, BiLabel> = {
 /** "English / मराठी" text for places that need a plain string (lists, aria labels). */
 export const roleLabel = Object.fromEntries(Object.entries(roleLabels).map(([role, label]) => [role, biText(label)])) as Record<RoleCode, string>;
 
+export function accountDisplayName(user: User): string {
+  if (user.username === 'qc-reviewer' && user.roles.includes('qc_reviewer') && user.displayName === 'QC Reviewer / Manager') {
+    return roleLabels.qc_reviewer.en;
+  }
+  return user.displayName;
+}
+
 export const capabilityLabels: Record<Capability, BiLabel> = {
   'receiving.view': { en: 'View receiving register', mr: 'आवक नोंदवही पाहा' },
   'receiving.create': { en: 'Create receiving visit', mr: 'नवीन आवक नोंद करा' },
