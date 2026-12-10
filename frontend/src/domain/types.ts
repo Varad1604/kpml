@@ -80,7 +80,20 @@ export interface DataManPrefillData {
 export interface DataManPrefill { status: 'available' | 'not_found' | 'unavailable'; data: DataManPrefillData | null }
 export interface DataManGateEntry { docId: string; gateNo: string; vehicle: string; partyCode: string; supplier?: string | null; material?: string | null; arrivedAt: string | null; exited: boolean; visitId: string | null; gateConfirmed: boolean }
 
+export interface GrnQcException {
+  visitId: string;
+  gateEntry: string;
+  vehicle: string;
+  grnRef: string;
+  detectedAt: string;
+}
+
 export interface ReceivingVisit {
+  gateDuplicateOf?: string;
+  plateOverride?: boolean;
+  plateOverrideNeedsReview?: boolean;
+  plateOverrideRequestedBy?: string;
+  eligibility?: { qcAccepted: boolean; needsTare: boolean; readyExit: boolean; needsGrn: boolean };
   latestQcRevision?: Pick<QcRevision, 'revision' | 'state'> | null;
   dataMan?: DataManPrefill;
   dataManInvoice?: { docId: string; number: string };
@@ -196,6 +209,8 @@ export interface CreateReceivingVisitInput {
 }
 
 export interface VisitListQuery {
+  gateEntryNo?: string;
+  gateWork?: 'needs_tare' | 'ready_exit' | 'waiting_qc' | 'awaiting_decision';
   search?: string;
   qcStatus?: QcStatus[];
   exitStatus?: ExitStatus;

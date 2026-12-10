@@ -1,5 +1,5 @@
 import type { VisitListQuery } from '../../domain/types';
-import { QC_ACCEPTED, QC_OPEN_STATES, QC_RESULT_STATES } from '../../domain/status';
+import { QC_ACCEPTED } from '../../domain/status';
 
 /**
  * Gate work views. Each maps to server-side filters on the three independent
@@ -7,9 +7,11 @@ import { QC_ACCEPTED, QC_OPEN_STATES, QC_RESULT_STATES } from '../../domain/stat
  */
 export const gateViews = {
   all: { label: 'All', query: {}, hint: '' },
-  awaiting_qc: { label: 'Waiting for QC', query: { qcStatus: QC_OPEN_STATES }, hint: 'QC readings not submitted' },
+  awaiting_qc: { label: 'Waiting for QC', query: { gateWork: 'waiting_qc' }, hint: 'Waiting for a QC sample' },
   qc_returned: { label: 'Returned by QC', query: { qcStatus: ['returned'] }, hint: 'Sent back to QC for correction' },
-  ready_follow_up: { label: 'Ready for tare or exit', query: { qcStatus: QC_RESULT_STATES, exitStatus: 'on_premises' }, hint: 'QC done, truck still inside' },
+  awaiting_decision: { label: 'Awaiting QC decision', query: { gateWork: 'awaiting_decision' }, hint: 'QC readings submitted' },
+  needs_tare: { label: 'Need tare', query: { gateWork: 'needs_tare' }, hint: 'Empty truck weight is missing' },
+  ready_exit: { label: 'Ready to exit', query: { gateWork: 'ready_exit' }, hint: 'Tare recorded and QC accepted' },
   exited_grn_pending: { label: 'GRN pending', query: { qcStatus: [...QC_ACCEPTED], grnStatus: 'official_pending' }, hint: 'QC accepted, GRN No. pending' },
 } satisfies Record<string, { label: string; query: VisitListQuery; hint: string }>;
 

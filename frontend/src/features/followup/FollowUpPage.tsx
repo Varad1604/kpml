@@ -3,6 +3,8 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { useParams, useSearchParams } from 'react-router-dom';
 import { CircleCheck, DoorOpen, Lock, Receipt, Scale } from 'lucide-react';
 import { api } from '../../api';
+import { useAuth } from '../../auth/AuthContext';
+import { roleMatrix } from '../../auth/permissions';
 import { useAsync } from '../../hooks/useAsync';
 import { useWrite } from '../../hooks/useWrite';
 import { deriveNet, formatDecimal, parseDecimalInput } from '../../domain/decimal';
@@ -36,18 +38,24 @@ const kg = (v: string) => `${formatDecimal(v)} kg`;
 
 /** v0.8.3 (B-06): exit needs a final QC decision — accepted, accepted with deduction, or rejected (the rejected load leaves under the mill procedure). */
 function qcDone(v: ReceivingVisit) {
-  return ['accepted', 'accepted_with_deduction', 'rejected'].includes(v.qcStatus);
+  return v.eligibility?.qcAccepted ?? QC_ACCEPTED.some((status) => status === v.qcStatus);
 }
 
 /** Gate follow-up: the three separate gate jobs (empty weight, exit, GRN No.), each a guided stepper. */
 export function FollowUpPage() {
   const { id = '' } = useParams();
+  const { user } = useAuth();
+  const canReadInspection = !!user?.active && user.roles.some((role) => roleMatrix.roles[role]?.includes('qc.review_queue'));
   const [params, setParams] = useSearchParams();
   const job = isJob(params.get('do')) ? (params.get('do') as Job) : null;
   const { state, reload, setData } = useAsync(async () => {
-    const [visit, inspection, timeline] = await Promise.all([api.getVisit(id), api.getQcInspection(id), api.getTimeline(id)]);
+    const [visit, inspection, timeline] = await Promise.all([
+      api.getVisit(id),
+      canReadInspection ? api.getQcInspection(id) : null,
+      api.getTimeline(id),
+    ]);
     return { visit, inspection, timeline };
-  }, [id]);
+  }, [id, canReadInspection]);
   const crumbs = [{ label: 'Home', to: '/home' }, { label: 'Tare / Exit / GRN', to: '/gate/follow-up' }, { label: 'Truck' }];
   if (state.status === 'loading' && !state.data) return <><PageHeader back="/gate/follow-up" title="Gate follow-up" crumbs={crumbs} /><LoadingState /></>;
   if (state.status === 'error' && !state.data) return <><PageHeader back="/gate/follow-up" title="Gate follow-up" crumbs={crumbs} /><ErrorState error={state.error} onRetry={reload} /></>;
@@ -71,10 +79,10 @@ export function FollowUpPage() {
       {!job && (
         <div className="flex flex-col gap-10">
           <JobTiles v={v} go={go} />
-          <Card title="QC result">
+          {canReadInspection && <Card title="QC result">
             <LatestQcSummary inspection={inspection} />
             <div className="mt-4"><NoDeductionNotice /></div>
-          </Card>
+          </Card>}
           <Card title="History"><Timeline events={timeline} /></Card>
         </div>
       )}
@@ -95,14 +103,14 @@ function JobTiles({ v, go }: { v: ReceivingVisit; go: (j: Job) => void }) {
       tone: v.tareWeight ? 'done' : v.exitStatus === 'exited' ? 'neutral' : 'action', status: v.tareWeight ? 'Done' : 'To do',
       detail: v.tareWeight ? <>Empty <span className="font-mono">{kg(v.tareWeight.value)}</span>{net && <> · Net <span className="font-mono font-semibold">{kg(net)}</span></>}</> : <>Loaded <span className="font-mono">{v.grossWeight ? kg(v.grossWeight.value) : '—'}</span></>,
       button: v.exitStatus === 'exited' ? undefined : v.tareWeight ? 'Correct empty weight' : 'Weigh empty truck' },
+    { job: 'exit', icon: DoorOpen, title: 'Let truck out',
+      tone: v.exitStatus === 'exited' ? 'done' : exitReady ? 'action' : 'waiting', status: v.exitStatus === 'exited' ? 'Done' : exitReady ? 'To do' : 'Not yet',
+      detail: v.exitStatus === 'exited' ? <>Out at <span className="font-mono">{formatDateTime(v.physicalExitAt)}</span></> : exitReady ? 'The truck is ready for the mill exit checks.' : !v.tareWeight ? 'Weigh the empty truck first.' : v.plateOverrideNeedsReview ? 'Plate override needs approval from another authorized user.' : v.qcStatus === 'returned' ? 'QC asked for a re-check.' : 'Exit requires an accepted QC decision.',
+      button: v.exitStatus === 'exited' ? undefined : 'Let truck out', disabled: !exitReady },
     { job: 'grn', icon: Receipt, title: 'Enter GRN No.',
       tone: grnRecorded ? 'done' : grnPending ? 'action' : 'waiting', status: grnRecorded ? 'Done' : grnPending ? 'To do' : 'Not yet',
       detail: grnRecorded ? <>GRN No. <span className="font-mono">{v.officialGrnRef}</span></> : grnBeforeQc ? <>DataMan GRN <span className="font-mono">{v.officialGrnRef}</span> · <span className="font-semibold">{GRN_BEFORE_QC_LABEL}</span></> : v.pendingGrnReplacement ? <>Official GRN <span className="font-mono">{v.pendingGrnReplacement.officialGrnRef}</span> waiting for approval</> : v.handwrittenGrnRef ? <>Official GRN pending · handwritten GRN <span className="font-mono">{v.handwrittenGrnRef}</span></> : grnPending ? (prefillOf(v)?.grn ? <>DataMan GRN <span className="font-mono">{prefillOf(v)?.grn}</span> ready to confirm.</> : 'Waiting for DataMan to make the GRN.') : v.qcStatus === 'rejected' ? <Bi l={L.grnRejectedLoad} /> : <Bi l={L.grnNeedsQc} />,
       button: grnBeforeQc ? 'Waiting for QC' : grnRecorded ? 'Correct GRN No.' : v.handwrittenGrnRef ? 'Link official GRN' : 'Enter GRN No.', disabled: !grnRecorded && !grnPending },
-    { job: 'exit', icon: DoorOpen, title: 'Let truck out',
-      tone: v.exitStatus === 'exited' ? 'done' : exitReady ? 'action' : 'waiting', status: v.exitStatus === 'exited' ? 'Done' : exitReady ? 'To do' : 'Not yet',
-      detail: v.exitStatus === 'exited' ? <>Out at <span className="font-mono">{formatDateTime(v.physicalExitAt)}</span></> : exitReady ? 'The truck is ready for the mill exit checks.' : !v.tareWeight ? 'Weigh the empty truck first.' : grnPending ? 'Confirm the DataMan GRN first.' : v.qcStatus === 'returned' ? 'QC asked for a re-check.' : 'Waiting for the QC decision.',
-      button: v.exitStatus === 'exited' ? undefined : 'Let truck out', disabled: !exitReady },
   ];
   return (
     <ol className="grid gap-4 md:grid-cols-3">
@@ -147,13 +155,11 @@ function TareWizard({ v, onSaved, onReload, go }: JobProps) {
   if (v.exitStatus === 'exited' && !done) return <Alert tone="warning" title="Locked">The truck has left, so the weights are locked.</Alert>;
   if (done) {
     const exitReady = canRecordExit(v);
-    const grnPending = needsGrn(v);
     return (
       <SuccessPanel title={isCorrection ? 'Empty weight corrected' : 'Empty weight saved'}
-        next={exitReady ? 'Let the truck out when the mill checks are done.' : grnPending ? 'Confirm the DataMan GRN before the truck leaves.' : 'Wait for QC to finish.'}
+        next={exitReady ? 'Let the truck out when the mill checks are done.' : 'Wait for an accepted QC decision.'}
         actions={<>
           {exitReady && <Button size="lg" onClick={() => go('exit')}>Let truck out</Button>}
-          {grnPending && <Button size="lg" onClick={() => go('grn')}>Confirm GRN No.</Button>}
           <ButtonLink to="/home" variant="secondary" size="lg">Back to Home</ButtonLink>
           <Button variant="ghost" onClick={() => go(null)}>Back to this truck</Button>
         </>}>{done}</SuccessPanel>
@@ -227,22 +233,19 @@ function ExitWizard({ v, onSaved, onReload, go }: JobProps) {
   const w = useWrite();
   const prereq: { ok: boolean; label: ReactNode }[] = [
     { ok: !!v.tareWeight, label: 'Empty truck weighed' },
-    { ok: qcDone(v), label: <Bi l={L.exitNeedsQcDecision} /> },
+    { ok: qcDone(v), label: 'QC accepted the load' },
+    ...(v.plateOverrideNeedsReview ? [{ ok: false, label: 'Plate override needs approval' }] : []),
   ];
-  if (QC_ACCEPTED.some((status) => status === v.qcStatus)) {
-    prereq.push({
-      ok: hasRecordedGrn(v) || !!v.handwrittenGrnRef,
-      label: v.handwrittenGrnRef && !hasRecordedGrn(v) ? 'Handwritten GRN recorded' : 'GRN recorded',
-    });
-  }
   const ready = prereq.every((p) => p.ok);
-  // A returned truck is blocked (B-06); a rejected load keeps its exit path with this warning.
-  const caution = v.qcStatus === 'rejected' ? 'QC rejected this load.' : null;
+  // A returned truck is blocked (B-06); a rejected load remains blocked.
+  const caution = v.qcStatus === 'rejected' ? 'QC rejected this load. Exit is blocked.' : null;
 
   if (done) return (
     <SuccessPanel title="Truck has left the mill"
       next={v.qcStatus === 'rejected' ? 'Gate follow-up for this rejected load is complete.' : hasRecordedGrn(v) ? 'Gate follow-up is complete. The papers can now go into a document package.' : 'Official GRN pending. Link it when it is created in DataMan.'}
-      actions={<ButtonLink to="/home" variant="secondary" size="lg">Back to Home</ButtonLink>}>Exit recorded at <span className="font-mono">{at.replace('T', ' ')}</span> IST.</SuccessPanel>
+      actions={needsGrn(v)
+        ? <Button variant="secondary" size="lg" onClick={() => go('grn')}>Enter GRN No.</Button>
+        : <ButtonLink to="/home" variant="secondary" size="lg">Back to Home</ButtonLink>}>Exit recorded at <span className="font-mono">{at.replace('T', ' ')}</span> IST.</SuccessPanel>
   );
   if (v.exitStatus === 'exited') return <Alert tone="success" title="Already out">Out at {formatDateTime(v.physicalExitAt)}.</Alert>;
 
@@ -276,11 +279,10 @@ function ExitWizard({ v, onSaved, onReload, go }: JobProps) {
                 </li>
               ))}
             </ul>
-            {caution && <Alert tone="warning">{caution} Follow the mill procedure before letting the truck leave.</Alert>}
+            {caution && <Alert tone="warning">{caution} Follow the mill procedure for rejected loads.</Alert>}
             {ready
               ? <CheckboxField checked={checks} onChange={(c) => { setChecks(c); setErrs({}); }} error={errs.millChecksConfirmed}>Mill exit checks for this truck are done.</CheckboxField>
               : <Alert tone="info">Finish the items above first.</Alert>}
-            {needsGrn(v) && <Button variant="secondary" onClick={() => go('grn')}>Confirm GRN No.</Button>}
           </StepPanel>
         )}
         {step === 1 && (

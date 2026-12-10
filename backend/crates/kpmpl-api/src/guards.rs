@@ -37,6 +37,8 @@ pub fn route_actions(method: &Method, route: &str) -> Option<&'static [&'static 
         ("PATCH", "/receiving-visits/{id}") => &["receiving.edit"],
         ("POST", "/receiving-visits/{id}/weighments") => &["weighment.record"],
         ("POST", "/receiving-visits/{id}/exit") => &["movement.exit"],
+        ("POST", "/receiving-visits/{id}/plate-override-approval") => &["receiving.edit"],
+        ("POST", "/grn-qc-exceptions") => &["grn.exception.resolve"],
         ("POST", "/receiving-visits/{id}/grn-links") => &["grn.record"],
         // Round 10 R9-1: approving an official GRN over a handwritten GRN reuses the existing
         // approval grant (Document Authority, Head Office); no role gains anything new.
@@ -93,7 +95,8 @@ pub fn allowed_query_keys(method: &Method, route: &str) -> Option<&'static [&'st
     }
     let route = route.strip_prefix("/api/v1").unwrap_or(route);
     let keys: &'static [&'static str] = match route {
-        "/receiving-visits" => &["search", "qcStatus", "exitStatus", "grnStatus", "page", "pageSize", "sinceDays", "sort"],
+        "/grn-qc-exceptions" => &["older"],
+        "/receiving-visits" => &["gateWork", "gateEntryNo", "search", "qcStatus", "exitStatus", "grnStatus", "page", "pageSize", "sinceDays", "sort"],
         "/receiving-visits/counts" => &["days"],
         "/receiving-visits/{id}" => &["local"],
         "/document-packages/{id}" => &["fresh", "local"],

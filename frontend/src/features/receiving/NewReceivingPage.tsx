@@ -5,7 +5,7 @@ import { Link } from 'react-router-dom';
 import { useAuth } from '../../auth/AuthContext';
 import { canOverrideOpenPlate } from '../../auth/permissions';
 import { UnsavedChangesGuard } from '../../components/ui/UnsavedChangesGuard';
-import { api, describeError, toApiError, type ApiError } from '../../api';
+import { api, ApiError, describeError, toApiError } from '../../api';
 import { useAsync } from '../../hooks/useAsync';
 import { parseDecimalInput } from '../../domain/decimal';
 import type { CreateReceivingVisitInput, ReceivingVisit } from '../../domain/types';
@@ -20,8 +20,8 @@ import { Alert, Note } from '../../components/ui/States';
 import { StepIndicator, StepPanel, SuccessPanel, SummaryList, WizardFooter } from '../../components/ui/Wizard';
 import { NumberPlate } from '../../components/truck/TruckCard';
 import type { DataManGateEntry, DataManPrefillData } from '../../domain/types';
-import { DM_BADGE, FromDataMan, QuickReasons, istInputFromIso } from '../dataman/DataManBits';
-import { PLATE_FORMAT_HINT, PLATE_FORMAT_OTHERS, isPlateFormatRefusal, plateFormatOverridable } from '../../domain/plate';
+import { DM_BADGE, FromDataMan, QuickReasons, istInputFromIso, useAutoRefresh } from '../dataman/DataManBits';
+import { PLATE_FORMAT_HINT, isIndianPlate, normalizePlate } from '../../domain/plate';
 
 interface FormValues {
   officialGateEntryRef: string;
@@ -67,7 +67,7 @@ function validate(v: FormValues): { errors: Errors; payload?: CreateReceivingVis
     errors: {},
     payload: {
       officialGateEntryRef: v.officialGateEntryRef, // exact string: zeros/suffixes preserved
-      vehicleNumber: v.vehicleNumber.trim(),
+      vehicleNumber: normalizePlate(v.vehicleNumber),
       supplierDisplayName: v.supplierDisplayName.trim(),
       materialDisplayName: v.materialDisplayName.trim(),
       challanRef: v.challanRef.trim() || undefined,
@@ -116,12 +116,13 @@ export function NewReceivingPage() {
   const ref = useAsync(() => api.getReferenceData(), []);
   // Zero typing: the truck is picked from DataMan and every field is filled from it.
   const dmList = useAsync(async () => (api.listDataManGateEntries ? api.listDataManGateEntries() : null), []);
+  useAutoRefresh(dmList.reload);
   const [locked, setLocked] = useState<Partial<Record<keyof FormValues, boolean>>>({});
   const [picking, setPicking] = useState<string | null>(null);
   const [pickError, setPickError] = useState<string | null>(null);
   const [failedEntry, setFailedEntry] = useState<DataManGateEntry | null>(null);
   const [manualEntry, setManualEntry] = useState(false);
-  const dmLive = dmList.state.status === 'success' && dmList.state.data !== null;
+  const dmLive = dmList.state.status !== 'error' && Array.isArray(dmList.state.data);
   // Once a truck is picked from DataMan every field is read-only. A value DataMan does not
   // have yet shows "Waiting for DataMan" and the screen re-reads DataMan on its own.
   const picked = dmLive && !!locked.officialGateEntryRef;
@@ -272,8 +273,8 @@ export function NewReceivingPage() {
   };
 
   /** Validate only this step's fields before moving on. */
-  function next() {
-    if (step === 0 && dmLive && !locked.officialGateEntryRef) { setPickError('Tap the truck in the DataMan list first.'); return; }
+  async function next() {
+    if (step === 0 && dmLive && !manualEntry && !locked.officialGateEntryRef) { setPickError('Tap the truck in the DataMan list first.'); return; }
     if (manual.size > 0 && manualReason.trim().length < 10 && step <= 2 && (step > 0 || manual.has('vehicleNumber'))) { setErrors({ notes: 'Give the reason DataMan was overridden (at least 10 characters).' }); return; }
     // U12 / V-4: a manual (non-DataMan) entry picks supplier and material from the list.
     if (step === 1 && !picked && ref.state.status === 'success') {
@@ -293,14 +294,42 @@ export function NewReceivingPage() {
     for (const k of stepFields[step] ?? []) if (e[k]) mine[k] = e[k];
     setErrors(mine);
     if (Object.keys(mine).length) return;
+    if (step === 0 && !isIndianPlate(values.vehicleNumber)) {
+      if (!plateFormatAsked) {
+        setErrors({ vehicleNumber: PLATE_FORMAT_HINT });
+        return;
+      }
+      const length = plateFormatReason.trim().length;
+      if (length < 10 || length > 300) {
+        setPlateFormatError('Enter a reason of 10 to 300 characters.');
+        return;
+      }
+    }
+    if (step === 0 && !locked.officialGateEntryRef && api.listVisits) {
+      setSubmitting(true);
+      setServerError(null);
+      try {
+        const found = await api.listVisits({ gateEntryNo: values.officialGateEntryRef.trim(), pageSize: 1 });
+        const existing = found.data[0];
+        if (existing) {
+          setServerError(new ApiError('DUPLICATE_GATE_ENTRY', 'This gate entry is already in the register.', 409, {}, undefined, { existingId: existing.id }));
+          return;
+        }
+      } catch (error) {
+        setServerError(toApiError(error));
+        return;
+      } finally {
+        setSubmitting(false);
+      }
+    }
     setStep((s) => s + 1);
     window.scrollTo({ top: 0 });
   }
 
   async function onSubmit(ev?: FormEvent) {
     ev?.preventDefault();
-    if (step < STEPS.length - 1) { next(); return; }
-    if (submitting) return; // duplicate-click protection
+    if (submitting) return;
+    if (step < STEPS.length - 1) { await next(); return; } // duplicate-click protection
     setServerError(null);
     const fieldName: Record<string, string> = { vehicleNumber: 'Vehicle No.', supplierDisplayName: 'Supplier', materialDisplayName: 'Material', challanRef: 'Challan No.', poRef: 'PO No.', gross: 'Loaded weight' };
     const withNote = manual.size > 0
@@ -314,8 +343,13 @@ export function NewReceivingPage() {
       if (plateOverride.trim().length < 10) { setServerError(serverError); setErrors({ vehicleNumber: 'Give the reason for a second entry (at least 10 characters).' }); return; }
       payload = { ...payload, duplicateOverrideReason: plateOverride.trim() };
     }
-    if (payload && plateFormatAsked && canOverrideOpenPlate(user) && plateFormatReason.trim()) {
-      if (plateFormatReason.trim().length < 10) { setPlateFormatError('Give the reason to accept this vehicle number (at least 10 characters).'); setStep(0); return; }
+    if (payload && !isIndianPlate(values.vehicleNumber)) {
+      const length = plateFormatReason.trim().length;
+      if (!plateFormatAsked || length < 10 || length > 300) {
+        setErrors({ vehicleNumber: PLATE_FORMAT_HINT });
+        setStep(0);
+        return;
+      }
       payload = { ...payload, plateFormatOverrideReason: plateFormatReason.trim() };
     }
     setPlateFormatError(undefined);
@@ -330,7 +364,6 @@ export function NewReceivingPage() {
     } catch (err) {
       const apiErr = toApiError(err);
       setServerError(apiErr);
-      if (plateFormatOverridable(apiErr)) setPlateFormatAsked(true);
       if (apiErr.code === 'VALIDATION_FAILED' || apiErr.code === 'DUPLICATE_CANDIDATE') {
         const mapped: Errors = {};
         for (const [k, msg] of Object.entries(apiErr.fields)) mapped[(k === 'grossWeight' ? 'gross' : k) as keyof FormValues] = msg;
@@ -376,7 +409,7 @@ export function NewReceivingPage() {
         {serverError && serverError.code !== 'VALIDATION_FAILED' && describe && (
           <Alert tone="danger" title={describe.title} className="mb-5">
             <p>{describe.body}</p>
-            {serverError.code === 'DUPLICATE_CANDIDATE' && typeof serverError.meta.existingId === 'string' && (
+            {(serverError.code === 'DUPLICATE_GATE_ENTRY' || serverError.code === 'DUPLICATE_CANDIDATE') && typeof serverError.meta.existingId === 'string' && (
               <p className="mt-1"><Link to={`/receiving/${serverError.meta.existingId}`} className="underline">Open the existing entry</Link>{' '}to check it. If this is a new truck, check the Gate Entry No. in DataMan.</p>
             )}
             {serverError.code === 'VEHICLE_ALREADY_INSIDE' && typeof serverError.meta.existingId === 'string' && (
@@ -394,8 +427,15 @@ export function NewReceivingPage() {
           </Alert>
         )}
         {step === 0 && (
-          <StepPanel title="Which truck?" hint={dmLive ? 'Tap the truck from the DataMan gate register.' : 'Copy the Gate Entry No. exactly as DataMan shows it.'}>
-            {dmLive && <DataManPicker entries={dmList.state.data ?? []} selected={values.officialGateEntryRef} picking={picking} onPick={pick} />}
+          <StepPanel title="Which truck?" hint={dmLive ? 'Pick a waste-paper truck from DataMan. Stores deliveries are listed in the Gate Register.' : 'Copy the Gate Entry No. exactly as DataMan shows it.'}>
+            {dmList.state.status === 'error' && <Alert tone="warning" title="DataMan unavailable" className="mb-4">
+              <p>Could not load DataMan gate entries. Retry, or enter the gate details manually below.</p>
+              <Button size="sm" variant="secondary" className="mt-2" onClick={dmList.reload}>Retry DataMan</Button>
+            </Alert>}
+            {dmLive && ref.state.status !== 'loading' && (
+              <DataManPicker entries={dmList.state.data ?? []} materials={ref.state.data?.materials ?? []}
+                selected={values.officialGateEntryRef} picking={picking} onPick={pick} />
+            )}
             {pickError && <Alert tone="danger">
               <p>{pickError}</p>
               <div className="mt-2 flex flex-wrap gap-2">
@@ -424,12 +464,14 @@ export function NewReceivingPage() {
             <TextField label="Vehicle No." required mono autoComplete="off" spellCheck={false} autoCapitalize="characters" placeholder="MH15-AB-1234"
               value={values.vehicleNumber} onChange={set('vehicleNumber')} onBlur={blur('vehicleNumber')} error={errors.vehicleNumber}
               hint={picked && !manual.has('vehicleNumber') ? undefined : PLATE_FORMAT_HINT} {...lockProps('vehicleNumber')} />
-            {plateFormatAsked && canOverrideOpenPlate(user) && (
-              <TextAreaField label="Reason to accept this vehicle number (supervisor)" value={plateFormatReason} maxLength={300} rows={2}
-                onChange={(e) => { setPlateFormatReason(e.target.value); setPlateFormatError(undefined); }} error={plateFormatError}
-                hint="Only for a real plate in another format (army, temporary or foreign). At least 10 characters. Saved in the audit log." />
+            {!isIndianPlate(values.vehicleNumber) && !!values.vehicleNumber.trim() && !plateFormatAsked && (
+              <Button type="button" variant="ghost" onClick={() => setPlateFormatAsked(true)}>Plate wrong / non-standard</Button>
             )}
-            {isPlateFormatRefusal(serverError) && !plateFormatOverridable(serverError) && <Note>{PLATE_FORMAT_OTHERS}</Note>}
+            {plateFormatAsked && !isIndianPlate(values.vehicleNumber) && (
+              <TextAreaField label="Reason for plate override" value={plateFormatReason} maxLength={300} rows={2}
+                onChange={(e) => { setPlateFormatReason(e.target.value); setPlateFormatError(undefined); }} error={plateFormatError}
+                hint={canOverrideOpenPlate(user) ? "Enter 10 to 300 characters. Saved in the audit log." : "Enter 10 to 300 characters. The Document Authority will see this request."} />
+            )}
             <TextField label="Arrival time" type="datetime-local" className="font-mono" value={values.arrivedAt} onChange={set('arrivedAt')} onBlur={blur('arrivedAt')} error={errors.arrivedAt} hint="Leave blank if not known." {...lockProps('arrivedAt')} />
             </>}
           </StepPanel>
@@ -541,14 +583,18 @@ function SavedConfirmation({ visit, onAnother }: { visit: ReceivingVisit; onAnot
   );
 }
 
-function DataManPicker({ entries, selected, picking, onPick }: { entries: DataManGateEntry[]; selected: string; picking: string | null; onPick: (e: DataManGateEntry) => void }) {
-  const open = entries.filter((e) => !e.visitId);
-  if (!open.length) return <Note>No new DataMan gate entries in the last 7 days. Make the gate entry in DataMan; it appears here within a minute.</Note>;
+const paperGrade = /\b(?:paper|kraft|duplex|occ|occc|dsocc|core pipe|color record)\b/i;
+const normalizeGrade = (value: string) => value.trim().replace(/\s+/g, ' ').toUpperCase();
+
+function DataManPicker({ entries, materials, selected, picking, onPick }: { entries: DataManGateEntry[]; materials: string[]; selected: string; picking: string | null; onPick: (e: DataManGateEntry) => void }) {
+  const grades = new Set(['OCC', 'OCCC', ...materials.map(normalizeGrade).filter((name) => paperGrade.test(name))]);
+  const open = entries.filter((e) => (!e.exited || !!e.visitId) && grades.has(normalizeGrade(e.material ?? '')));
+  if (!open.length) return <Note>No unconfirmed waste-paper trucks from DataMan in the last 7 days.</Note>;
   return (
     <ul className="flex max-h-[420px] flex-col gap-2 overflow-y-auto" aria-label="DataMan gate entries">
       {open.map((e) => (
         <li key={e.docId}>
-          <button type="button" onClick={() => onPick(e)} disabled={!!picking}
+          <button type="button" onClick={() => onPick(e)} disabled={!!picking || !!e.visitId || e.gateConfirmed}
             className={`flex w-full flex-wrap items-center gap-3 rounded-xl border-2 bg-surface p-3 text-left hover:border-brand-600 ${selected === e.docId ? 'border-brand-600 ring-2 ring-brand-600' : 'border-rule'}`}>
             <NumberPlate value={e.vehicle} />
             <span className="font-mono text-[15px]">{e.docId}</span>
@@ -556,6 +602,9 @@ function DataManPicker({ entries, selected, picking, onPick }: { entries: DataMa
             <span className="ml-auto font-mono text-[14px] text-muted">{e.arrivedAt ? formatDateTime(e.arrivedAt) : ''}</span>
             {picking === e.docId && <span className="text-[14px] text-muted">Reading DataMan…</span>}
           </button>
+          {e.visitId && <Link to={`/receiving/${e.visitId}`} className="act inline-block px-3 py-2">
+            Already in register: open truck
+          </Link>}
         </li>
       ))}
     </ul>

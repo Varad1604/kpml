@@ -918,6 +918,22 @@ pub async fn list_visits(
                 AND NOT (created_by = 'erp_automation' AND qc_status = 'pending' AND exit_status = 'exited')"));
         }
     }
+    if let Some(reference) = &q.gate_entry_no {
+        conditions.push(format!("kpmpl_gate_entry_key(official_gate_entry_ref) = kpmpl_gate_entry_key(${param_idx})
+            AND gate_duplicate_of IS NULL AND voided_at IS NULL"));
+        params.push(reference.clone());
+        param_idx += 1;
+    }
+    if let Some(work) = q.gate_work.as_deref() {
+        let predicate = match work {
+            "needs_tare" => TARE_PENDING_PREDICATE,
+            "ready_exit" => EXIT_READY_PREDICATE,
+            "waiting_qc" => QC_WAITING_PREDICATE,
+            "awaiting_decision" => "qc_status = 'submitted'",
+            _ => return err(ApiError::new("VALIDATION_FAILED", "Unknown gate work filter.", 422)),
+        };
+        conditions.push(format!("({predicate})"));
+    }
     if let Some(exit_status) = &q.exit_status {
         conditions.push(format!("exit_status = ${}", param_idx));
         params.push(exit_status.clone());
@@ -1119,14 +1135,19 @@ pub async fn erp_recent_gate_entries(
     };
     let refs: Vec<String> = entries.iter().filter_map(|e| e["docId"].as_str().map(str::to_string)).collect();
     let local = sqlx::query(
-        r#"SELECT v.id, v.official_gate_entry_ref,
+        r#"SELECT v.id, incoming.reference AS official_gate_entry_ref,
                   EXISTS (SELECT 1 FROM timeline_events t WHERE t.visit_id = v.id AND t.action IN ('created', 'gate_confirmed') AND t.source = 'app') AS confirmed
-           FROM receiving_visits v WHERE v.official_gate_entry_ref = ANY($1)"#,
+           FROM unnest($1::text[]) AS incoming(reference)
+           JOIN receiving_visits v ON kpmpl_gate_entry_key(v.official_gate_entry_ref) = kpmpl_gate_entry_key(incoming.reference)
+           WHERE v.voided_at IS NULL AND v.gate_duplicate_of IS NULL"#,
     )
     .bind(&refs)
     .fetch_all(&state.pool)
-    .await
-    .unwrap_or_default();
+    .await;
+    let local = match local {
+        Ok(rows) => rows,
+        Err(_) => return err(accounting_database_error()),
+    };
     let mut by_ref: HashMap<String, (String, bool)> = HashMap::new();
     for row in &local {
         let (Ok(id), Ok(r)) = (row.try_get::<Uuid, _>("id"), row.try_get::<String, _>("official_gate_entry_ref")) else { continue };
@@ -1177,7 +1198,9 @@ fn live_receiving_fields(visit: &mut ReceivingVisit, dm: &serde_json::Value) {
     fn value(field: &serde_json::Value) -> Option<String> {
         field.as_str().map(str::trim).filter(|field| !field.is_empty()).map(str::to_owned)
     }
-    if let Some(vehicle) = value(&dm["entry"]["vehicle"]) { visit.vehicle_number = vehicle; }
+    if !visit.plate_override {
+        if let Some(vehicle) = value(&dm["entry"]["vehicle"]) { visit.vehicle_number = kpmpl_domain::plate_key(&vehicle); }
+    }
     // Supplier name from the party master; the party code only if the master has no name.
     if let Some(supplier) = value(&dm["entry"]["supplier"]) {
         let code = value(&dm["entry"]["partyCode"]).unwrap_or_default();
@@ -1272,21 +1295,10 @@ pub async fn create_visit(
     if crate::dataman_checks::is_dataman_lookalike(&input.official_gate_entry_ref) {
         return err(crate::dataman_checks::lookalike_error("officialGateEntryRef"));
     }
-    let existing_visit = sqlx::query_scalar::<_, Uuid>(
-        "SELECT id FROM receiving_visits WHERE official_gate_entry_ref = $1",
-    )
-    .bind(&input.official_gate_entry_ref)
-    .fetch_optional(&state.pool)
-    .await;
-    match existing_visit {
-        Ok(Some(id)) => {
-            return err(ApiError::new(
-                "DUPLICATE_CANDIDATE",
-                "This Gate Entry No. already has a visit. Open the existing visit instead.",
-                409,
-            )
-            .with_meta(json!({ "existingId": id })));
-        }
+    match sqlx::query_scalar::<_, Uuid>(EXISTING_GATE_VISIT)
+        .bind(&input.official_gate_entry_ref).fetch_optional(&state.pool).await
+    {
+        Ok(Some(id)) => return err(duplicate_gate_entry(id)),
         Ok(None) => {}
         Err(_) => return err(accounting_database_error()),
     }
@@ -1296,8 +1308,6 @@ pub async fn create_visit(
         Err(error) => return err(error),
     };
     let checked_from_dataman = checked.is_some();
-    // R10-1: true when the plate saved is the one typed at the gate (U11 override of DataMan's).
-    let mut typed_over_dataman = false;
     let mut dataman_supplier_original = None;
     {
         if let Some(dm) = checked {
@@ -1312,7 +1322,6 @@ pub async fn create_visit(
                     Err(message) => return err(accounting_field_error("vehicleOverrideReason", &message)),
                 },
             };
-            typed_over_dataman = plate_override;
             if !plate_override {
                 if let Some(v) = text(&dm["entry"]["vehicle"]) { input.vehicle_number = v; }
             }
@@ -1327,12 +1336,14 @@ pub async fn create_visit(
             if input.notes.is_none() { input.notes = text(&dm["entry"]["remark"]); }
         }
     }
-    let vehicle = input.vehicle_number.trim();
-    if !valid_gate_text(vehicle, 32)
-        || !vehicle.bytes().all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b' ' | b'-' | b'/'))
+    let raw_vehicle = input.vehicle_number.trim();
+    let normalized_vehicle = kpmpl_domain::plate_key(raw_vehicle);
+    let vehicle = normalized_vehicle.as_str();
+    if !valid_gate_text(raw_vehicle, 32)
+        || !raw_vehicle.bytes().all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b' ' | b'-' | b'/'))
         || !vehicle.bytes().any(|ch| ch.is_ascii_alphanumeric())
     {
-        return err(accounting_field_error("vehicleNumber", "Enter a valid vehicle number of up to 32 characters."));
+        return err(ApiError::new("INVALID_PLATE", PLATE_FORMAT_MESSAGE, 422).with_fields(HashMap::from([("vehicleNumber".into(), PLATE_FORMAT_MESSAGE.into())])));
     }
     for (field, value) in [
         ("supplierDisplayName", &input.supplier_display_name),
@@ -1392,13 +1403,9 @@ pub async fn create_visit(
     // Round 10 R10-1: a typed plate (manual entry, or a DataMan plate corrected at the gate)
     // must be in an Indian format unless a supervisor accepts it with a reason. A plate read
     // from DataMan is saved as DataMan holds it.
-    let plate_format_override = if !from_dataman || typed_over_dataman {
-        match check_plate_format(&user, vehicle, input.plate_format_override_reason.as_deref()) {
-            Ok(used) => used,
-            Err(error) => return err(error),
-        }
-    } else {
-        None
+    let plate_format_override = match check_plate_format(&user, vehicle, input.plate_format_override_reason.as_deref(), true) {
+        Ok(used) => used,
+        Err(error) => return err(error),
     };
     let now = chrono::Utc::now();
     let arrived_at = match input.arrived_at.as_deref() {
@@ -1439,6 +1446,19 @@ pub async fn create_visit(
         Err(_) => return err(accounting_database_error()),
     }
 
+    if sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('receiving-gate:' || kpmpl_gate_entry_key($1), 0))")
+        .bind(&input.official_gate_entry_ref).execute(&mut *tx).await.is_err()
+    {
+        return err(accounting_database_error());
+    }
+    match sqlx::query_scalar::<_, Uuid>(EXISTING_GATE_VISIT)
+        .bind(&input.official_gate_entry_ref).fetch_optional(&mut *tx).await
+    {
+        Ok(Some(id)) => return err(duplicate_gate_entry(id)),
+        Ok(None) => {}
+        Err(_) => return err(accounting_database_error()),
+    }
+
     // S7-1: one open visit per normalised plate unless a supervisor overrides with a reason.
     let plate_override = match check_open_plate(
         &mut tx, &user, vehicle, None, &input.official_gate_entry_ref, input.duplicate_override_reason.as_deref(),
@@ -1467,28 +1487,21 @@ pub async fn create_visit(
             id, official_gate_entry_ref, vehicle_number, supplier_display_name, material_display_name,
             challan_ref, po_ref, arrived_at, gross_weight_value, gross_weight_unit, notes, created_by
          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'kg', $10, $11)
-         ON CONFLICT (official_gate_entry_ref) DO NOTHING RETURNING *",
+         ON CONFLICT DO NOTHING RETURNING *",
     )
     .bind(new_id).bind(&input.official_gate_entry_ref).bind(vehicle)
     .bind(input.supplier_display_name.trim()).bind(input.material_display_name.trim())
     .bind(&input.challan_ref).bind(&input.po_ref).bind(arrived_at).bind(&gross)
     .bind(&input.notes).bind(&user.id).fetch_optional(&mut *tx).await;
-    let (row, action, detail) = match result {
-        Ok(Some(row)) => (row, "created", None),
+    let row = match result {
+        Ok(Some(row)) => row,
         Ok(None) => {
-            let existing_id = sqlx::query_scalar::<_, Uuid>(
-                "SELECT id FROM receiving_visits WHERE official_gate_entry_ref = $1",
-            )
-            .bind(&input.official_gate_entry_ref)
-            .fetch_optional(&mut *tx)
-            .await;
-            let Ok(Some(id)) = existing_id else { return err(accounting_database_error()) };
-            return err(ApiError::new(
-                "DUPLICATE_CANDIDATE",
-                "This Gate Entry No. already has a visit. Open the existing visit instead.",
-                409,
-            )
-            .with_meta(json!({ "existingId": id })));
+            let existing = sqlx::query_scalar::<_, Uuid>(EXISTING_GATE_VISIT)
+                .bind(&input.official_gate_entry_ref).fetch_optional(&mut *tx).await;
+            return match existing {
+                Ok(Some(id)) => err(duplicate_gate_entry(id)),
+                _ => err(accounting_database_error()),
+            };
         }
         Err(error) => {
             tracing::error!(%error, "Gate entry could not be recorded");
@@ -1496,7 +1509,7 @@ pub async fn create_visit(
         }
     };
     let id = row.get::<Uuid, _>("id");
-    if let Err(error) = add_timeline_event_tx(&mut tx, Some(&id), None, &user.display_name, action, detail, "app").await {
+    if let Err(error) = add_timeline_event_tx(&mut tx, Some(&id), None, &user.display_name, "created", None, "app").await {
         tracing::error!(%error, "Gate entry timeline could not be recorded");
         return err(accounting_database_error());
     }
@@ -1522,7 +1535,10 @@ pub async fn create_visit(
             return err(accounting_database_error());
         }
     }
-    let Some(visit) = row_to_visit(&row) else { return err(accounting_database_error()) };
+    let Some(mut visit) = row_to_visit(&row) else { return err(accounting_database_error()) };
+    visit.plate_override = plate_format_override.is_some();
+    visit.plate_override_needs_review = visit.plate_override;
+    visit.plate_override_requested_by = visit.plate_override.then(|| user.id.clone());
     let Ok(body) = serde_json::to_string(&DataEnvelope { data: visit }) else { return err(accounting_database_error()) };
     if sqlx::query(
         "INSERT INTO idempotency_records (id, user_id, method, path, key, response_status, response_body, request_fingerprint)
@@ -1533,6 +1549,15 @@ pub async fn create_visit(
         return err(accounting_database_error());
     }
     replay_idempotent_response(201, &body)
+}
+
+const EXISTING_GATE_VISIT: &str = "SELECT id FROM receiving_visits
+    WHERE kpmpl_gate_entry_key(official_gate_entry_ref) = kpmpl_gate_entry_key($1)
+      AND gate_duplicate_of IS NULL AND voided_at IS NULL";
+
+fn duplicate_gate_entry(id: Uuid) -> ApiError {
+    ApiError::new("DUPLICATE_GATE_ENTRY", "This gate entry is already in the register.", 409)
+        .with_meta(json!({ "existingId": id }))
 }
 
 fn valid_gate_text(value: &str, max: usize) -> bool {
@@ -1660,11 +1685,11 @@ const PLATE_FORMAT_MESSAGE: &str = "Enter the vehicle number in Indian format: s
 /// supervisor roles as the S7-1 duplicate override (`PLATE_OVERRIDE_ROLES`) may accept it with
 /// a reason of 10-300 characters. No reason -> 422; a reason from any other role -> 403.
 /// `Ok(Some(reason))` means the override was used and must be audit-logged.
-fn check_plate_format(user: &User, vehicle: &str, override_reason: Option<&str>) -> Result<Option<String>, ApiError> {
+fn check_plate_format(user: &User, vehicle: &str, override_reason: Option<&str>, allow_gate_request: bool) -> Result<Option<String>, ApiError> {
     if kpmpl_domain::indian_plate_format(vehicle).is_some() {
         return Ok(None);
     }
-    let can_override = can_override_open_plate(user);
+    let can_override = can_override_open_plate(user) || (allow_gate_request && user.roles().iter().any(|role| *role == "gate"));
     match override_reason.map(str::trim).filter(|reason| !reason.is_empty()) {
         Some(_) if !can_override => Err(ApiError::new(
             "FORBIDDEN",
@@ -1680,7 +1705,7 @@ fn check_plate_format(user: &User, vehicle: &str, override_reason: Option<&str>)
             } else {
                 " If the number really is different (army, temporary or foreign plate), ask the Gate Operator + Document Authority to accept it with a reason."
             };
-            Err(ApiError::new("VEHICLE_NUMBER_FORMAT", &format!("{PLATE_FORMAT_MESSAGE}{next}"), 422)
+            Err(ApiError::new("INVALID_PLATE", &format!("{PLATE_FORMAT_MESSAGE}{next}"), 422)
                 .with_fields(HashMap::from([("vehicleNumber".to_string(), PLATE_FORMAT_MESSAGE.to_string())]))
                 .with_meta(json!({
                     "canOverride": can_override,
@@ -1701,7 +1726,10 @@ async fn record_plate_format_override(
     vehicle: &str,
     reason: &str,
 ) -> Result<(), ApiError> {
-    let detail = format!("Vehicle number {vehicle} accepted although it is not in Indian format. Reason: {reason}");
+    sqlx::query("UPDATE receiving_visits SET plate_override=true, plate_override_needs_review=true,
+        plate_override_requested_by=$2, plate_override_approved_by=NULL WHERE id=$1")
+        .bind(visit_id).bind(&user.id).execute(&mut *tx).await.map_err(|_| accounting_database_error())?;
+    let detail = format!("Plate override requested for vehicle {vehicle}. Reason: {reason}");
     add_timeline_event_tx(&mut *tx, Some(&visit_id), None, &user.display_name, "plate_format_override", Some(&detail), "app")
         .await.map_err(|_| accounting_database_error())?;
     let new_state = json!({
@@ -1723,6 +1751,53 @@ async fn record_plate_format_override(
     .execute(&mut *tx).await
     .map_err(|_| accounting_database_error())?;
     Ok(())
+}
+
+#[derive(serde::Deserialize)]
+pub struct PlateOverrideApproval { reason: String }
+
+pub async fn approve_plate_override(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    ApiJson(input): ApiJson<PlateOverrideApproval>,
+) -> Response {
+    let user = match require_user(State(state.clone()), headers.clone()).await {
+        Ok(user) => user,
+        Err(error) => return error,
+    };
+    if !can_override_open_plate(&user) { return err(forbidden()); }
+    let reason = match clean_text(&input.reason, 10, 300, false) {
+        Ok(reason) => reason,
+        Err(message) => return err(accounting_field_error("reason", &message)),
+    };
+    let Ok(mut tx) = state.pool.begin().await else { return err(accounting_database_error()) };
+    let visit = match lock_gate_visit(&mut tx, id, &headers).await {
+        Ok(visit) => visit,
+        Err(error) => return err(error),
+    };
+    let requested_by: Option<String> = visit.get("plate_override_requested_by");
+    if requested_by.as_deref() == Some(user.id.as_str()) {
+        return err(ApiError::new("SELF_APPROVAL_NOT_ALLOWED", "Another authorized user must approve this plate override.", 403));
+    }
+    if requested_by.is_none() || !visit.get::<bool, _>("plate_override_needs_review") {
+        return err(gate_rule("No plate override is awaiting approval."));
+    }
+    if sqlx::query("UPDATE receiving_visits SET plate_override_needs_review=false,
+        plate_override_approved_by=$2, version=version+1, updated_at=now() WHERE id=$1")
+        .bind(id).bind(&user.id).execute(&mut *tx).await.is_err() {
+        return err(accounting_database_error());
+    }
+    let detail = format!("Plate override approved. Reason: {reason}");
+    let state = json!({"requestedBy":requested_by, "approvedBy":user.id, "reason":reason}).to_string();
+    if add_timeline_event_tx(&mut tx, Some(&id), None, &user.display_name, "plate_override_approved", Some(&detail), "app").await.is_err()
+        || sqlx::query("INSERT INTO audit_events (event_type,user_id,resource_type,resource_id,action,new_state)
+            VALUES ('receiving',$1,'receiving_visit',$2,'receiving.plate_override_approved',$3)")
+            .bind(Uuid::parse_str(&user.id).ok()).bind(id.to_string()).bind(state).execute(&mut *tx).await.is_err()
+        || tx.commit().await.is_err() {
+        return err(accounting_database_error());
+    }
+    ok(json!({"approved":true}))
 }
 
 /// Round 10 R8-1: a GRN No. is typed in plain ASCII. A non-ASCII character (zero-width space,
@@ -1962,7 +2037,7 @@ pub async fn correct_visit(
     // stay editable.
     let stored_vehicle: String = row.try_get("vehicle_number").unwrap_or_default();
     let plate_format_override = if kpmpl_domain::plate_key(&stored_vehicle) != kpmpl_domain::plate_key(&input.vehicle_number) {
-        match check_plate_format(&user, &input.vehicle_number, input.plate_format_override_reason.as_deref()) {
+        match check_plate_format(&user, &input.vehicle_number, input.plate_format_override_reason.as_deref(), false) {
             Ok(used) => used,
             Err(error) => return err(error),
         }
@@ -2024,7 +2099,7 @@ pub async fn correct_visit(
         WHERE id = $10 AND version = $11
         "#,
     )
-    .bind(&input.vehicle_number)
+    .bind(if stored_vehicle == input.vehicle_number { stored_vehicle.clone() } else { kpmpl_domain::plate_key(&input.vehicle_number) })
     .bind(&input.supplier_display_name)
     .bind(&input.material_display_name)
     .bind(&input.challan_ref)
@@ -2171,18 +2246,38 @@ pub async fn get_reference_data(
 // WORK LISTS — trucks of the last few days, not all of DataMan's history
 // ============================================================================
 
-const QC_WAITING_PREDICATE: &str = "qc_status IN ('pending', 'in_progress')";
+const QC_WAITING_PREDICATE: &str = "qc_status = 'pending'
+    AND NOT kpmpl_grn_exception_blocks(id, NULL)
+    AND NOT (created_by = 'erp_automation' AND exit_status = 'exited')";
+fn qc_accepted(status: &str) -> bool {
+    matches!(status, "accepted" | "accepted_with_deduction")
+}
+#[test]
+fn qc_requires_an_accepted_decision() {
+    for status in ["pending", "in_progress", "submitted", "returned", "rejected"] {
+        assert!(require_qc_accepted(status).is_err(), "{status}");
+    }
+    for status in ["accepted", "accepted_with_deduction"] {
+        assert!(require_qc_accepted(status).is_ok(), "{status}");
+    }
+}
+
+fn require_qc_accepted(status: &str) -> Result<(), ApiError> {
+    if qc_accepted(status) {
+        Ok(())
+    } else {
+        Err(ApiError::new("QC_NOT_ACCEPTED", "Wait for an accepted QC decision.", 409))
+    }
+}
 const TARE_PENDING_PREDICATE: &str =
     "exit_status = 'on_premises' AND NULLIF(BTRIM(tare_weight_value), '') IS NULL";
-const EXIT_READY_PREDICATE: &str = "exit_status = 'on_premises'
+const EXIT_READY_PREDICATE: &str = "exit_status = 'on_premises' AND NOT plate_override_needs_review
     AND NULLIF(BTRIM(tare_weight_value), '') IS NOT NULL
-    AND (qc_status = 'rejected' OR (qc_status IN ('accepted', 'accepted_with_deduction')
-      AND (handwritten_grn_ref IS NOT NULL
-        OR (grn_status = 'reference_recorded' AND NULLIF(BTRIM(official_grn_ref), '') IS NOT NULL))))";
+    AND qc_status IN ('accepted', 'accepted_with_deduction')";
 const GRN_PENDING_PREDICATE: &str = "qc_status IN ('accepted', 'accepted_with_deduction')
     AND (grn_status IN ('not_recorded', 'handwritten_recorded')
       OR (grn_status = 'reference_recorded' AND NULLIF(BTRIM(official_grn_ref), '') IS NULL))
-    AND (exit_status = 'exited' OR NULLIF(BTRIM(tare_weight_value), '') IS NOT NULL)";
+    AND exit_status = 'exited'";
 const WORKLIST_DAYS: i64 = 7;
 
 fn ist_window_start(now: chrono::DateTime<chrono::Utc>, days: i64) -> chrono::DateTime<chrono::Utc> {
@@ -2223,7 +2318,7 @@ pub async fn visit_counts(
             COUNT(*) FILTER (WHERE COALESCE(arrived_at, created_at) >= $1) AS \"today\",
             COUNT(*) FILTER (WHERE {TARE_PENDING_PREDICATE}) AS needs_tare,
             COUNT(*) FILTER (WHERE {EXIT_READY_PREDICATE}) AS ready_exit,
-            COUNT(*) FILTER (WHERE {GRN_PENDING_PREDICATE}) AS grn_pending,
+            (SELECT COUNT(*) FROM receiving_visits WHERE {GRN_PENDING_PREDICATE}) AS grn_pending,
             COUNT(*) FILTER (WHERE exit_status = 'on_premises') AS on_premises,
             COUNT(*) FILTER (WHERE exit_status = 'exited' AND (qc_status = 'rejected'
                                OR (grn_status = 'reference_recorded' AND NULLIF(BTRIM(official_grn_ref), '') IS NOT NULL))) AS done
@@ -2465,15 +2560,11 @@ pub async fn record_exit(
         return err(gate_rule("This truck has already exited."));
     }
     let qc_status = visit.get::<String, _>("qc_status");
-    if !matches!(qc_status.as_str(), "accepted" | "accepted_with_deduction" | "rejected") {
-        return err(gate_rule("A final QC decision is required before exit."));
+    if let Err(error) = require_qc_accepted(&qc_status) {
+        return err(error);
     }
-    let grn_ref: Option<String> = visit.get("official_grn_ref");
-    let official_grn = visit.get::<String, _>("grn_status") == "reference_recorded"
-        && grn_ref.as_deref().is_some_and(|value| !value.trim().is_empty());
-    let handwritten_grn: Option<String> = visit.get("handwritten_grn_ref");
-    if qc_status != "rejected" && !official_grn && handwritten_grn.is_none() {
-        return err(gate_rule("Record the GRN before letting an accepted truck leave."));
+    if visit.get::<bool, _>("plate_override_needs_review") {
+        return err(ApiError::new("PLATE_OVERRIDE_PENDING", "Another authorized user must approve the plate override before exit.", 409));
     }
     let tare: Option<String> = visit.get("tare_weight_value");
     if !tare.as_deref().is_some_and(|value| kg_weight(value).is_ok()) {
@@ -2567,8 +2658,8 @@ pub async fn record_grn(
     if let Err(error) = check_visit_version(&visit, &headers) {
         return err(error);
     }
-    if !matches!(visit.get::<String, _>("qc_status").as_str(), "accepted" | "accepted_with_deduction") {
-        return err(gate_rule("QC must accept the load before a GRN can be recorded."));
+    if let Err(error) = require_qc_accepted(&visit.get::<String, _>("qc_status")) {
+        return err(error);
     }
     let existing_grn: Option<String> = visit.get("official_grn_ref");
     if visit.get::<String, _>("grn_status") == "reference_recorded"
@@ -2613,6 +2704,11 @@ pub async fn record_grn(
                 Ok(date) if date >= arrival_day && date <= today => date,
                 _ => return err(accounting_field_error("handwrittenGrnDate", &format!("Enter the date on the handwritten GRN, {window}."))),
             };
+            match grn_exception_blocks(&mut tx, id_uuid, Some(&reference)).await {
+                Ok(false) => {}
+                Ok(true) => return err(grn_exception_error()),
+                Err(error) => return err(error),
+            }
             // Round 10 R9-1 (c): unique across handwritten and official GRNs per financial year.
             if let Err(error) = check_grn_unique(&mut tx, id_uuid, fy, &reference, "handwrittenGrnRef").await {
                 return err(error);
@@ -2637,6 +2733,11 @@ pub async fn record_grn(
             // Round 10 R8-1: plain ASCII only, and something left to compare on.
             if let Err(error) = check_grn_text("officialGrnRef", &official_grn_ref) {
                 return err(error);
+            }
+            match grn_exception_blocks(&mut tx, id_uuid, Some(reference)).await {
+                Ok(false) => {}
+                Ok(true) => return err(grn_exception_error()),
+                Err(error) => return err(error),
             }
             // Round 10 R9-1 (e): an official GRN over a handwritten GRN needs a reason and a
             // Document Authority's approval; it is held as a pending replacement until then.
@@ -2730,6 +2831,107 @@ pub async fn record_grn(
         return err(accounting_database_error());
     }
     replay_idempotent_response(status, &body)
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GrnQcResolution {
+    visit_id: Uuid,
+    grn_ref: String,
+    decision: String,
+    reason: String,
+}
+
+#[derive(serde::Deserialize)]
+pub struct GrnQcExceptionQuery { older: Option<bool> }
+
+pub async fn list_grn_qc_exceptions(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(query): Query<GrnQcExceptionQuery>,
+) -> Response {
+    let user = match require_user(State(state.clone()), headers).await {
+        Ok(user) => user,
+        Err(error) => return error,
+    };
+    if let Err(error) = authorize(&user, "grn.exception.resolve") { return err(error); }
+    let rows = sqlx::query("SELECT e.visit_id,v.official_gate_entry_ref,v.vehicle_number,e.grn_ref,e.detected_at
+        FROM receiving_grn_exceptions e JOIN receiving_visits v ON v.id=e.visit_id
+        WHERE e.state=$1 ORDER BY e.detected_at,e.visit_id,e.grn_key")
+        .bind(if query.older.unwrap_or(false) { "deferred" } else { "pending" })
+        .fetch_all(&state.pool).await;
+    match rows {
+        Ok(rows) => ok(rows.into_iter().map(|row| json!({
+            "visitId":row.get::<Uuid,_>("visit_id"),
+            "gateEntry":row.get::<String,_>("official_gate_entry_ref"),
+            "vehicle":row.get::<String,_>("vehicle_number"),
+            "grnRef":row.get::<String,_>("grn_ref"),
+            "detectedAt":row.get::<chrono::DateTime<chrono::Utc>,_>("detected_at")
+        })).collect::<Vec<_>>()),
+        Err(_) => err(accounting_database_error()),
+    }
+}
+
+pub async fn resolve_grn_qc_exception(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    ApiJson(input): ApiJson<GrnQcResolution>,
+) -> Response {
+    let user = match require_user(State(state.clone()), headers.clone()).await {
+        Ok(user) => user,
+        Err(error) => return error,
+    };
+    if let Err(error) = authorize(&user, "grn.exception.resolve") { return err(error); }
+    let (path, key) = match check_write_headers(&Method::POST, &headers) {
+        Ok((path, Some(key))) => (path, key),
+        Ok(_) => return err(accounting_field_error("idempotencyKey", "Provide an Idempotency-Key.")),
+        Err(error) => return err(error),
+    };
+    let next = match input.decision.as_str() {
+        "hold" => "held",
+        "void" => "void",
+        _ => return err(accounting_field_error("decision", "Choose Hold GRN or Void GRN.")),
+    };
+    let reason = match clean_text(&input.reason, 10, 300, false) {
+        Ok(reason) => reason,
+        Err(message) => return err(accounting_field_error("reason", &message)),
+    };
+    let Ok(mut tx) = state.pool.begin().await else { return err(accounting_database_error()) };
+    if let Err(error) = lock_gate_visit(&mut tx, input.visit_id, &HeaderMap::new()).await { return err(error); }
+    match idempotency_check(&mut *tx, &user.id, "POST", &path, &key).await {
+        Ok(Some((status, body))) => return replay_idempotent_response(status, &body),
+        Ok(None) => {}
+        Err(error) => return err(error),
+    }
+    let updated = sqlx::query("UPDATE receiving_grn_exceptions SET state=$3, reason=$4, resolved_by=$5, resolved_at=now()
+        WHERE visit_id=$1 AND grn_key=kpmpl_grn_key($2) AND state IN ('pending','deferred')")
+        .bind(input.visit_id).bind(&input.grn_ref).bind(next).bind(&reason).bind(&user.id)
+        .execute(&mut *tx).await;
+    match updated {
+        Ok(result) if result.rows_affected() == 0 => return err(gate_rule("This GRN exception has already been resolved.")),
+        Ok(_) => {}
+        Err(_) => return err(accounting_database_error()),
+    }
+    let detail = format!("GRN {} marked {next}. Reason: {reason}", input.grn_ref);
+    if add_timeline_event_tx(&mut tx, Some(&input.visit_id), None, &user.display_name,
+        "grn_exception_resolved", Some(&detail), "app").await.is_err() {
+        return err(accounting_database_error());
+    }
+    let body = json!({"data":{"state":next}}).to_string();
+    if let Err(error) = idempotency_store(&mut *tx, &user.id, "POST", &path, &key, 200, &body).await {
+        return err(error);
+    }
+    if tx.commit().await.is_err() { return err(accounting_database_error()); }
+    replay_idempotent_response(200, &body)
+}
+
+async fn grn_exception_blocks(tx: &mut sqlx::PgConnection, id: Uuid, reference: Option<&str>) -> Result<bool, ApiError> {
+    sqlx::query_scalar("SELECT kpmpl_grn_exception_blocks($1,$2)")
+        .bind(id).bind(reference).fetch_one(tx).await.map_err(|_| accounting_database_error())
+}
+
+fn grn_exception_error() -> ApiError {
+    ApiError::new("GRN_EXCEPTION_BLOCKED", "Resolve the GRN before QC exception or use a fresh GRN after QC acceptance.", 409)
 }
 
 /// GET /grn-replacement-approvals — pending GRN replacement requests for existing approvers.
@@ -2834,6 +3036,12 @@ pub async fn decide_grn_replacement(
     let fy: i32 = visit.try_get("grn_fy").unwrap_or_else(|_| kpmpl_domain::financial_year(now));
     let note_text = note.as_deref().map(|n| format!(" Note: {n}")).unwrap_or_default();
     let (saved, action, detail, audit_action) = if approve {
+        if let Err(error) = require_qc_accepted(&visit.get::<String, _>("qc_status")) { return err(error); }
+        match grn_exception_blocks(&mut tx, id_uuid, Some(&requested)).await {
+            Ok(false) => {}
+            Ok(true) => return err(grn_exception_error()),
+            Err(error) => return err(error),
+        }
         let existing: Option<String> = visit.get("official_grn_ref");
         if visit.get::<String, _>("grn_status") == "reference_recorded" && existing.as_deref().is_some_and(|v| !v.trim().is_empty()) {
             return err(gate_rule("An official GRN is already recorded for this truck."));
@@ -2938,13 +3146,10 @@ impl WorkListQuery {
     }
 }
 
-const QC_QUEUE_VISIT_FILTER: &str = r#"v.qc_status IN ('pending', 'in_progress', 'submitted', 'returned')
-             AND NOT (
-                 v.created_by = 'erp_automation' AND v.qc_status = 'pending'
-                 AND v.exit_status = 'on_premises'
-                 AND COALESCE(v.arrived_at, v.created_at) < NOW() - INTERVAL '7 days'
-             )
-             AND NOT (v.created_by = 'erp_automation' AND v.qc_status = 'pending' AND v.exit_status = 'exited')"#;
+fn qc_queue_visit_filter() -> String {
+    format!("(({QC_WAITING_PREDICATE}) OR (v.qc_status IN ('in_progress','submitted','returned')
+        AND NOT kpmpl_grn_exception_blocks(v.id, NULL)))")
+}
 
 /// GET /qc/queue
 pub async fn get_qc_queue(
@@ -2964,8 +3169,9 @@ pub async fn get_qc_queue(
     // receiving visit, and the per-truck lookups made this list time out ("No connection").
     // Trucks the sync created from old DataMan history (over 7 days, never touched by QC)
     // are left out; they are not waiting for a sample.
+    let queue_filter = qc_queue_visit_filter();
     let qc_filter = format!(
-        "{QC_QUEUE_VISIT_FILTER} AND ($1 = '' OR strpos(lower(concat_ws(' ', v.vehicle_number, v.official_gate_entry_ref, v.supplier_display_name)), lower($1)) > 0
+        "{queue_filter} AND ($1 = '' OR strpos(lower(concat_ws(' ', v.vehicle_number, v.official_gate_entry_ref, v.supplier_display_name)), lower($1)) > 0
          OR (kpmpl_plate_key($1) <> '' AND strpos(v.vehicle_number_key, kpmpl_plate_key($1)) > 0))"
     );
     let sql = format!(
@@ -2982,16 +3188,17 @@ pub async fn get_qc_queue(
                WHERE qi.visit_id = v.id AND qr.outcome = 'returned'
                ORDER BY qr.recorded_at DESC LIMIT 1
            ) rr ON TRUE
-           WHERE {qc_filter} AND (cardinality($2::text[]) = 0 OR v.qc_status = ANY($2))
+           WHERE {qc_filter} AND COALESCE(v.arrived_at, v.created_at) >= $5 AND (cardinality($2::text[]) = 0 OR v.qc_status = ANY($2))
            ORDER BY {} LIMIT $3 OFFSET $4"#, visit_sort_order(q.sort.as_deref().unwrap_or("oldest")));
     let search = q.search.as_deref().unwrap_or("").trim();
-    let counts_sql = format!("SELECT qc_status, count(*) FROM receiving_visits v WHERE {QC_QUEUE_VISIT_FILTER} AND ($1 = '' OR strpos(lower(concat_ws(' ', v.vehicle_number, v.official_gate_entry_ref, v.supplier_display_name)), lower($1)) > 0
-                  OR (kpmpl_plate_key($1) <> '' AND strpos(v.vehicle_number_key, kpmpl_plate_key($1)) > 0)) GROUP BY qc_status");
-    let counts = match sqlx::query_as::<_, (String, i64)>(&counts_sql).bind(search).fetch_all(&state.pool).await {
+    let counts_sql = format!("SELECT qc_status, count(*) FROM receiving_visits v WHERE {queue_filter} AND ($1 = '' OR strpos(lower(concat_ws(' ', v.vehicle_number, v.official_gate_entry_ref, v.supplier_display_name)), lower($1)) > 0
+                  OR (kpmpl_plate_key($1) <> '' AND strpos(v.vehicle_number_key, kpmpl_plate_key($1)) > 0)) AND COALESCE(v.arrived_at, v.created_at) >= $2 GROUP BY qc_status");
+    let start = ist_window_start(chrono::Utc::now(), WORKLIST_DAYS);
+    let counts = match sqlx::query_as::<_, (String, i64)>(&counts_sql).bind(search).bind(start).fetch_all(&state.pool).await {
         Ok(rows) => rows.into_iter().collect(),
         Err(_) => return err(ApiError::new("SERVER_ERROR", "Unable to count the QC queue.", 500)),
     };
-    let rows = match sqlx::query(&sql).bind(search).bind(q.statuses()).bind(q.limit()).bind(offset)
+    let rows = match sqlx::query(&sql).bind(search).bind(q.statuses()).bind(q.limit()).bind(offset).bind(start)
     .fetch_all(&state.pool)
     .await
     {
@@ -3085,6 +3292,11 @@ pub async fn submit_qc(
         || !matches!(visit.get::<String, _>("qc_status").as_str(), "pending" | "in_progress" | "returned")
     {
         return err(gate_rule("QC readings can only be changed while the truck is on the premises and QC is open."));
+    }
+    match grn_exception_blocks(&mut tx, visit_uuid, None).await {
+        Ok(false) => {}
+        Ok(true) => return err(grn_exception_error()),
+        Err(error) => return err(error),
     }
     if !matches!(input.intent.as_str(), "draft" | "submit") {
         return err(accounting_field_error("intent", "Choose draft or submit."));
@@ -3261,7 +3473,7 @@ pub async fn get_qc_review_queue(
         return err(error);
     }
     let rows = sqlx::query(
-        "SELECT * FROM receiving_visits WHERE qc_status = 'submitted' ORDER BY created_at ASC",
+        "SELECT * FROM receiving_visits WHERE qc_status = 'submitted' AND NOT kpmpl_grn_exception_blocks(id, NULL) ORDER BY created_at ASC",
     )
     .fetch_all(&state.pool)
     .await
@@ -3367,6 +3579,11 @@ pub async fn review_qc(
         None => return err(not_found()),
     };
 
+    match grn_exception_blocks(&mut tx, visit_id_uuid, None).await {
+        Ok(false) => {}
+        Ok(true) => return err(grn_exception_error()),
+        Err(error) => return err(error),
+    }
     // If-Match carries the VISIT version
     let expected_version = headers.get("If-Match").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<i64>().ok());
     if let Some(ev) = expected_version {
@@ -3492,7 +3709,7 @@ pub async fn get_overview(
     let on_premises: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM receiving_visits WHERE exit_status = 'on_premises'").fetch_one(&state.pool).await.unwrap_or(0);
 
     let awaiting_inspection: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM receiving_visits v
-        WHERE {QC_QUEUE_VISIT_FILTER} AND {QC_WAITING_PREDICATE}
+        WHERE {QC_WAITING_PREDICATE}
           AND COALESCE(v.arrived_at, v.created_at) >= $1"))
         .bind(worklist_start).fetch_one(&state.pool).await.unwrap_or(0);
     let in_progress: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM receiving_visits WHERE qc_status = 'in_progress'").fetch_one(&state.pool).await.unwrap_or(0);
@@ -3510,9 +3727,8 @@ pub async fn get_overview(
         .bind(worklist_start).fetch_one(&state.pool).await.unwrap_or(0);
     let exited_today: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM receiving_visits WHERE exit_status = 'exited' AND DATE(physical_exit_at) = CURRENT_DATE").fetch_one(&state.pool).await.unwrap_or(0);
     let grn_pending: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM receiving_visits
-        WHERE {GRN_PENDING_PREDICATE}
-          AND COALESCE(arrived_at, created_at) >= $1"))
-        .bind(worklist_start).fetch_one(&state.pool).await.unwrap_or(0);
+        WHERE {GRN_PENDING_PREDICATE}"))
+        .fetch_one(&state.pool).await.unwrap_or(0);
 
     let draft: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM document_packages WHERE status = 'draft'").fetch_one(&state.pool).await.unwrap_or(0);
     let with_ho: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM document_packages WHERE status IN ('submitted_to_ho', 'under_ho_review')").fetch_one(&state.pool).await.unwrap_or(0);
@@ -3527,7 +3743,7 @@ pub async fn get_overview(
     let posted: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM erp_milestones WHERE milestone_type = 'final_posting' AND status = 'confirmed'").fetch_one(&state.pool).await.unwrap_or(0);
 
     let oldest_awaiting_qc = sqlx::query(&format!("SELECT * FROM receiving_visits v
-        WHERE {QC_QUEUE_VISIT_FILTER} AND {QC_WAITING_PREDICATE}
+        WHERE {QC_WAITING_PREDICATE}
           AND COALESCE(v.arrived_at, v.created_at) >= $1
         ORDER BY COALESCE(v.arrived_at, v.created_at) ASC LIMIT 5"))
         .bind(worklist_start)
@@ -3541,9 +3757,7 @@ pub async fn get_overview(
         .collect();
     let grn_pending_list = sqlx::query(&format!("SELECT * FROM receiving_visits
         WHERE {GRN_PENDING_PREDICATE}
-          AND COALESCE(arrived_at, created_at) >= $1
         ORDER BY COALESCE(arrived_at, created_at) ASC LIMIT 5"))
-        .bind(worklist_start)
         .fetch_all(&state.pool)
         .await
         .unwrap_or_default()
@@ -4468,7 +4682,7 @@ mod finding_tests {
     }
     #[test]
     fn plate_sort_alias_matches_vehicle() {
-        let mut q = VisitListQuery { search: None, exit_status: None, grn_status: None, page: None, page_size: None, since_days: None, sort: Some("plate".into()) };
+        let mut q = VisitListQuery { gate_entry_no: None, gate_work: None, search: None, exit_status: None, grn_status: None, page: None, page_size: None, since_days: None, sort: Some("plate".into()) };
         assert!(check_visit_list_query(&q, &[]).is_ok());
         assert_eq!(visit_sort_order("plate"), visit_sort_order("vehicle"));
         q.sort = Some("unknown".into());
@@ -4488,7 +4702,7 @@ mod finding_tests {
     #[test]
     fn visit_sort_is_allow_listed() {
         // Round 6.2 check 18: only fixed sort keys; anything else is a 400.
-        let mut q = VisitListQuery { search: None, exit_status: None, grn_status: None, page: None, page_size: None, since_days: None, sort: Some("supplier".into()) };
+        let mut q = VisitListQuery { gate_entry_no: None, gate_work: None, search: None, exit_status: None, grn_status: None, page: None, page_size: None, since_days: None, sort: Some("supplier".into()) };
         assert!(check_visit_list_query(&q, &[]).is_ok());
         assert_eq!(visit_sort_order("oldest"), "COALESCE(arrived_at, created_at) ASC, id ASC");
         assert_eq!(visit_sort_order("newest"), "COALESCE(arrived_at, created_at) DESC, official_gate_entry_ref ASC");
@@ -4521,8 +4735,10 @@ async fn eligible_package_supplier(
     }
     let visits: Vec<(String, String, String, bool, bool)> = sqlx::query_as(
         "SELECT supplier_display_name, qc_status, exit_status,
-            grn_status='reference_recorded' AND NULLIF(trim(official_grn_ref),'') IS NOT NULL,
+            grn_status='reference_recorded' AND NULLIF(trim(official_grn_ref),'') IS NOT NULL
+              AND NOT kpmpl_grn_exception_blocks(id,official_grn_ref),
             grn_status='handwritten_recorded' AND NULLIF(trim(handwritten_grn_ref),'') IS NOT NULL
+              AND NOT kpmpl_grn_exception_blocks(id,handwritten_grn_ref)
          FROM receiving_visits WHERE id = ANY($1) ORDER BY id FOR UPDATE",
     ).bind(&ids).fetch_all(&mut *tx).await.map_err(|_| accounting_database_error())?;
     if visits.len() != ids.len() || visits.iter().any(|(_, qc, exit, ..)|
@@ -6380,6 +6596,14 @@ fn health_status(database_ok: bool, scanner: &str, document_store_ok: bool, data
     }
 }
 
+fn dataman_health_status(cycle_status: Option<&str>) -> &'static str {
+    if cycle_status == Some("ok") {
+        "ok"
+    } else {
+        "degraded"
+    }
+}
+
 /// GET /api/v1/health (R3-L4): no sign-in, no secrets. 200 when the database,
 /// the document store and the virus scanner (incl. its EICAR self-test) are
 /// all fine, 503 otherwise, so an uptime monitor can alert on it.
@@ -6394,7 +6618,7 @@ pub async fn health(State(state): State<Arc<AppState>>) -> Response {
     let cycle = sqlx::query_as::<_, (String, chrono::DateTime<chrono::Utc>)>(
         "SELECT status, completed_at FROM dataman_cycle_health WHERE singleton"
     ).fetch_optional(&state.pool).await.ok().flatten();
-    let dataman = cycle.as_ref().map_or("down", |(status, _)| status.as_str());
+    let dataman = dataman_health_status(cycle.as_ref().map(|(status, _)| status.as_str()));
     let status = health_status(db, scanner, docs, dataman);
     let body = json!({
         "dataman": dataman,
@@ -6415,7 +6639,7 @@ pub async fn health(State(state): State<Arc<AppState>>) -> Response {
 
 #[cfg(test)]
 mod health_status_tests {
-    use super::health_status;
+    use super::{dataman_health_status, health_status};
 
     #[test]
     fn reports_degraded_when_any_health_dependency_is_unhealthy() {
@@ -6425,6 +6649,15 @@ mod health_status_tests {
         assert_eq!(health_status(false, "ok", true, "ok"), "degraded");
         assert_eq!(health_status(true, "not_detecting", true, "ok"), "degraded");
         assert_eq!(health_status(true, "ok", false, "ok"), "degraded");
+    }
+
+    #[test]
+    fn missing_or_failed_dataman_cycle_is_reported_as_degraded() {
+        assert_eq!(dataman_health_status(None), "degraded");
+        assert_eq!(dataman_health_status(Some("down")), "degraded");
+        assert_eq!(dataman_health_status(Some("failed")), "degraded");
+        assert_eq!(dataman_health_status(Some("degraded")), "degraded");
+        assert_eq!(dataman_health_status(Some("ok")), "ok");
     }
 }
 
@@ -6573,7 +6806,24 @@ fn row_to_visit(r: &sqlx::postgres::PgRow) -> Option<ReceivingVisit> {
     } else {
         stored_grn_status
     };
+    let exit_status: String = r.try_get("exit_status").ok()?;
+    let tare_value: Option<String> = r.try_get("tare_weight_value").ok().flatten();
+    let has_tare = tare_value.as_deref().is_some_and(|value| kg_weight(value).is_ok());
+    let recorded_grn = grn_status == "reference_recorded"
+        && official_grn_ref.as_deref().is_some_and(|number| !number.trim().is_empty());
+    let accepted = qc_accepted(&qc_status);
     Some(ReceivingVisit {
+        plate_override: r.try_get("plate_override").unwrap_or(false),
+        plate_override_needs_review: r.try_get("plate_override_needs_review").unwrap_or(false),
+        plate_override_requested_by: r.try_get("plate_override_requested_by").ok().flatten(),
+        gate_duplicate_of: r.try_get::<Option<Uuid>, _>("gate_duplicate_of").ok().flatten().map(|id| id.to_string()),
+        eligibility: ReceivingEligibility {
+            qc_accepted: accepted,
+            needs_tare: exit_status == "on_premises" && !has_tare,
+            ready_exit: exit_status == "on_premises" && has_tare && accepted
+                && !r.try_get::<bool, _>("plate_override_needs_review").unwrap_or(false),
+            needs_grn: exit_status == "exited" && accepted && !recorded_grn,
+        },
         id: id_uuid.to_string(),
         official_gate_entry_ref: r.try_get("official_gate_entry_ref").ok()?,
         vehicle_number: r.try_get("vehicle_number").ok()?,
@@ -6592,7 +6842,7 @@ fn row_to_visit(r: &sqlx::postgres::PgRow) -> Option<ReceivingVisit> {
         },
         notes: r.try_get("notes").ok().flatten(),
         qc_status,
-        exit_status: r.try_get("exit_status").ok()?,
+        exit_status,
         grn_status,
         official_grn_ref,
         handwritten_grn_ref: r.try_get("handwritten_grn_ref").ok().flatten(),

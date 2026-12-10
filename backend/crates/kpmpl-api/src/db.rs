@@ -7,7 +7,6 @@
 use crate::erp::ErpRepo;
 use kpmpl_infra::db::{check_readiness, run_migrations};
 use kpmpl_infra::PgPool;
-use std::time::Duration;
 use tiberius::{Config, AuthMethod, EncryptionLevel};
 use tracing::{info, warn};
 
@@ -253,13 +252,11 @@ fn split_at_query(segment: &str) -> (&str, Option<&str>) {
     }
 }
 
-/// Attempt to build a read-only Tiberius repo for DataMan.
+/// Build the read-only Tiberius repo without requiring DataMan to be reachable.
 ///
-/// Builds the config from `dataman_url` and performs an initial best-effort
-/// connection check. Returns a repository after a successful connection.
-///
-/// All DataMan access remains strictly read-only (SELECT only).
-pub async fn init_dataman(dataman_url: &str) -> Option<ErpRepo> {
+/// The first connectivity check belongs to the background sync loop, after
+/// the API is serving. All DataMan access remains strictly read-only (SELECT only).
+pub fn init_dataman(dataman_url: &str) -> Option<ErpRepo> {
     let (config, addr) = match build_dataman_config(dataman_url) {
         Some(c) => c,
         None => {
@@ -268,33 +265,10 @@ pub async fn init_dataman(dataman_url: &str) -> Option<ErpRepo> {
         }
     };
 
-    let repo = ErpRepo::new(Some(config), Some(addr.clone()));
-
-    // Initial best-effort connectivity check with retries; non-fatal.
-    // Each query path retries connect() independently, so a temporary
-    // outage here does not permanently disable ERP reads.
-    let mut last_err: Option<String> = None;
-    for attempt in 1..=3 {
-        match repo.connect().await {
-            Ok(_) => {
-                info!("DataMan read-only connection established at {addr} (attempt {attempt})");
-                return Some(repo);
-            }
-            Err(e) => {
-                last_err = Some(e.to_string());
-                warn!(
-                    "DataMan connection attempt {attempt}/3 failed: {e}"
-                );
-                let _ = tokio::time::sleep(Duration::from_secs(2 * attempt as u64)).await;
-            }
-        }
-    }
-
-    warn!(
-        "DataMan initial connection failed after 3 attempts: {}",
-        last_err.unwrap_or_default()
+    info!(
+        "DataMan read-only configuration loaded for {addr}; connectivity will be checked by the sync loop"
     );
-    None
+    Some(ErpRepo::new(Some(config), Some(addr)))
 }
 
 #[cfg(test)]
@@ -307,4 +281,5 @@ mod tests {
         assert_eq!(percent_decode("A%G0%").as_deref(), Some("A%G0%"));
         assert_eq!(percent_decode("%FF"), None);
     }
+
 }

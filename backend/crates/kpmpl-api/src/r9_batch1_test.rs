@@ -171,7 +171,7 @@ async fn s7_1_one_open_visit_per_normalised_plate(pool: PgPool) -> Result<(), Bo
     let allowed = create(&supervisor, "QA-R9-DUP-S".into(), "MH20-QA-9101", Some("Second trip, first entry exit not yet keyed")).await;
     allowed.assert_status(StatusCode::CREATED);
     let second_id = allowed.json::<Value>()["data"]["id"].as_str().unwrap_or_default().to_string();
-    assert_eq!(allowed.json::<Value>()["data"]["vehicleNumber"], "MH20-QA-9101", "display value is kept");
+    assert_eq!(allowed.json::<Value>()["data"]["vehicleNumber"], "MH20QA9101", "new plates use the normalised format");
     let audited: i64 = sqlx::query_scalar("SELECT count(*) FROM audit_events WHERE action='receiving.open_plate_override'
         AND resource_id=$1 AND new_state LIKE '%Second trip, first entry exit not yet keyed%'")
         .bind(&second_id).fetch_one(&pool).await?;

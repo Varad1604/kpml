@@ -46,34 +46,37 @@ describe('v0.8.3 Phase 2 rules (mock)', () => {
     expect(result.total).toBe(1);
   });
 
-  it('B-06/B-07: exit needs a QC decision; accepted loads need a GRN before exit; a rejected load leaves but gets no GRN', async () => {
+  it('B-06/B-07: exit and GRN require an accepted QC decision', async () => {
     const v = await newVisit();
     await gate((ver) => api.recordTare(v.id, { value: '5000.000' }, o('t1', ver)), v.id);
     await api.login('demo-qc', MOCK_DEMO_PASSWORD);
     await api.submitQc(v.id, readings, o('q1', (await api.getVisit(v.id)).version));
     await expect(gate((ver) => api.recordExit(v.id, { physicalExitAt: new Date().toISOString(), remarks: '', millChecksConfirmed: true }, o('e1', ver)), v.id))
-      .rejects.toMatchObject({ code: 'DOMAIN_RULE', meta: { serverCode: 'QC_NOT_CLEARED' } });
+      .rejects.toMatchObject({ code: 'QC_NOT_ACCEPTED' });
     await expect(gate((ver) => api.recordGrn(v.id, { officialGrnRef: 'G1', verifiedInDataManByStaff: true }, o('g1', ver)), v.id))
       .rejects.toMatchObject({ meta: { serverCode: 'VISIT_NOT_ELIGIBLE' } });
     await api.login('demo-qc', MOCK_DEMO_PASSWORD);
     await api.decideQc(v.id, { outcome: 'rejected', reason: 'Fungus' }, o('d1', (await api.getVisit(v.id)).version));
-    const out = await gate((ver) => api.recordExit(v.id, { physicalExitAt: new Date().toISOString(), remarks: 'Back to supplier', millChecksConfirmed: true }, o('e2', ver)), v.id);
-    expect(out.exitStatus).toBe('exited');
+    await expect(gate((ver) => api.recordExit(v.id, { physicalExitAt: new Date().toISOString(), millChecksConfirmed: true }, o('e2', ver)), v.id))
+      .rejects.toMatchObject({ code: 'QC_NOT_ACCEPTED' });
     await expect(gate((ver) => api.recordGrn(v.id, { officialGrnRef: 'G1', verifiedInDataManByStaff: true }, o('g2', ver)), v.id))
       .rejects.toMatchObject({ message: 'QC rejected this load. A GRN No. is not recorded for a rejected load.' });
   }, 20_000);
 
-  it('holds an accepted truck until its DataMan GRN is recorded', async () => {
+  it('releases an accepted truck and records the GRN after exit', async () => {
     const v = await newVisit();
     await decide(v.id, 'accepted', v.id);
     await gate((ver) => api.recordTare(v.id, { value: '5000.000' }, o('tare-before-grn', ver)), v.id);
     const recordExit = (ver: number) => api.recordExit(v.id,
-      { physicalExitAt: new Date().toISOString(), millChecksConfirmed: true }, o('exit-after-grn', ver));
-    await expect(gate(recordExit, v.id)).rejects.toMatchObject({ code: 'DOMAIN_RULE' });
+      { physicalExitAt: new Date().toISOString(), millChecksConfirmed: true }, o('exit-before-grn', ver));
+    const exited = await gate(recordExit, v.id);
+    expect(exited.exitStatus).toBe('exited');
+    expect(exited.grnStatus).toBe('not_recorded');
+    expect((await api.listVisits({ grnStatus: 'official_pending' })).data.some((row) => row.id === v.id)).toBe(true);
     const linked = await gate((ver) => api.recordGrn(v.id,
-      { officialGrnRef: 'QA-GRN', verifiedInDataManByStaff: true }, o('grn-before-exit', ver)), v.id);
-    expect(linked.exitStatus).toBe('on_premises');
-    expect((await gate(recordExit, v.id)).exitStatus).toBe('exited');
+      { officialGrnRef: 'QA-GRN', verifiedInDataManByStaff: true }, o('grn-after-exit', ver)), v.id);
+    expect(linked.exitStatus).toBe('exited');
+    expect((await api.listVisits({ grnStatus: 'official_pending' })).data.some((row) => row.id === v.id)).toBe(false);
   });
 
   it('B-07/B-08: only cleared trucks join a package; one supplier invoice per financial year', async () => {

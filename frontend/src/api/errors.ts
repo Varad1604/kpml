@@ -5,6 +5,8 @@ export type ApiErrorCode =
   | 'NOT_FOUND'
   | 'VALIDATION_FAILED'
   | 'DUPLICATE_CANDIDATE'
+  | 'DUPLICATE_GATE_ENTRY'
+  | 'QC_NOT_ACCEPTED'
   | 'VEHICLE_ALREADY_INSIDE'
   | 'GRN_ALREADY_USED'
   | 'VERSION_CONFLICT'
@@ -54,6 +56,8 @@ export function describeError(e: ApiError): { title: string; body: string } {
       return { title: 'Record not found', body: 'This record does not exist or you do not have access to it.' };
     case 'VALIDATION_FAILED':
       return { title: 'Please check the highlighted fields', body: e.message };
+    case 'DUPLICATE_GATE_ENTRY':
+      return { title: 'Already in register', body: e.message };
     case 'DUPLICATE_CANDIDATE':
       return { title: 'Possible duplicate', body: e.message };
     case 'VEHICLE_ALREADY_INSIDE':

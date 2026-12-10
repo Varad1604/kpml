@@ -3,12 +3,16 @@ import { historyLabel, historyDetail } from '../../lib/historyLabels';
 import { DataManNotice } from '../dataman/DataManBits';
 import { useLocation, useParams } from 'react-router-dom';
 import { useAuth } from '../../auth/AuthContext';
-import { can } from '../../auth/permissions';
-import { ButtonLink } from '../../components/ui/Button';
+import { useState } from 'react';
+import { can, canOverrideOpenPlate } from '../../auth/permissions';
+import { Button, ButtonLink } from '../../components/ui/Button';
 import { Alert } from '../../components/ui/States';
 import { isGrnBeforeQc, GRN_BEFORE_QC_LABEL, GRN_BEFORE_QC_TEXT } from '../../domain/grnBeforeQc';
 import { hasRecordedGrn } from '../../domain/status';
 import { api } from '../../api';
+import { TextAreaField } from '../../components/ui/Field';
+import { WriteError } from '../../components/ui/WriteError';
+import { useWrite } from '../../hooks/useWrite';
 import { useAsync } from '../../hooks/useAsync';
 import { deriveNet, formatDecimal } from '../../domain/decimal';
 import { dataQualityWarnings, displayValue } from '../../domain/dataQuality';
@@ -43,6 +47,8 @@ export function VisitDetailPage() {
   const { id = '' } = useParams();
   const { user } = useAuth();
   const notice = (useLocation().state as { notice?: string } | null)?.notice;
+  const [plateReason, setPlateReason] = useState('');
+  const plateWrite = useWrite();
   const { state, reload } = useAsync(() => loadVisitDetail(id), [id]);
   useQcRefresh(reload);
   const crumbs = [{ label: 'Receiving Register', to: '/receiving' }, { label: 'Entry' }];
@@ -76,6 +82,23 @@ export function VisitDetailPage() {
         <ul className="list-disc pl-5">{qualityWarnings.map((warning) => <li key={warning}>{warning}</li>)}</ul>
       </Alert>}
       {isGrnBeforeQc(v) && <Alert tone="warning" title={GRN_BEFORE_QC_LABEL} className="mb-8">{GRN_BEFORE_QC_TEXT}</Alert>}
+      {v.gateDuplicateOf && <Alert tone="warning" title="Duplicate gate entry, needs review">Check the existing truck in the register before using this record.</Alert>}
+      {v.plateOverrideNeedsReview && (
+        <Alert tone="warning" title="Plate override awaiting review" className="mb-8">
+          <p>Another authorized user must approve this request before exit.</p>
+          {canOverrideOpenPlate(user) && user?.id !== v.plateOverrideRequestedBy && api.approvePlateOverride && <>
+            <TextAreaField label="Plate approval reason" value={plateReason} maxLength={300} rows={2}
+              onChange={(event) => setPlateReason(event.target.value)} />
+            <WriteError error={plateWrite.error} onReload={reload} />
+            <Button disabled={!!plateWrite.busy || plateReason.trim().length < 10} onClick={async () => {
+              const result = await plateWrite.run('approve-plate', (key) => api.approvePlateOverride!(
+                v.id, plateReason.trim(), { idempotencyKey: key, expectedVersion: v.version },
+              ));
+              if (result.ok) reload();
+            }}>Approve plate override</Button>
+          </>}
+        </Alert>
+      )}
       <DataManNotice v={v} onRetry={reload} />
       <GrnReplacementPanel v={v} onDecided={() => reload()} onReload={reload} className="mb-8" />
 

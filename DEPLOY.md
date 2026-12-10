@@ -56,6 +56,9 @@ Validate the config with `caddy validate --config C:\caddy\Caddyfile`.
   is never a whole-page 503 or a crash. `/readyz` does not depend on DataMan, so a
   DataMan outage never causes a service restart. Test it by blocking 1433 for 5 minutes and checking
   the gate, document and QC screens.
+- On a test PC, `Start.ps1` accepts an empty DataMan password to start in local/manual mode without
+  attempting a SQL Server login. Health reports `dataman: "degraded"` until DataMan is configured
+  and a sync succeeds. Do not retry a rejected account until the DataMan administrator confirms it is safe.
 
 ## 5. Build (the C:\cargo-target gotcha)
 

@@ -32,6 +32,7 @@
       "auth.self"
     ],
     "gate_doc_authority": [
+      "grn.exception.resolve",
       "receiving.view",
       "receiving.create",
       "gate.followup",
@@ -93,6 +94,7 @@
       "auth.self"
     ],
     "plant_head": [
+      "grn.exception.resolve",
       "receiving.view",
       "qc.queue.view",
       "qc.decide",

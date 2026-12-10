@@ -36,7 +36,7 @@ async function submitDuplicate() {
   window.scrollTo = vi.fn();
   render(<RouterProvider router={createMemoryRouter([{ path: '/', element: <NewReceivingPage /> }])} />);
   fireEvent.change(screen.getByLabelText(/Gate Entry No/), { target: { value: 'QA-R9-2' } });
-  fireEvent.change(screen.getByLabelText(/Vehicle No/), { target: { value: 'MH2O QA 9101' } });
+  fireEvent.change(screen.getByLabelText(/Vehicle No/), { target: { value: 'MH20 QA 9101' } });
   fireEvent.click(screen.getByText('Next'));
   const material = await screen.findByRole('combobox', { name: /^Material/ });
   const supplier = screen.getByRole('combobox', { name: /^Supplier/ });
@@ -71,7 +71,7 @@ it('lets a supervisor save a second entry with a reason', async () => {
   fireEvent.click(screen.getByText('Save and send to QC'));
   expect(await screen.findByText('Saved and sent to QC')).toBeTruthy();
   expect(calls[1]?.duplicateOverrideReason).toBe('Second trip, exit not keyed yet');
-  expect(calls[1]?.vehicleNumber).toBe('MH2O QA 9101');
+  expect(calls[1]?.vehicleNumber).toBe('MH20QA9101');
 });
 
 it('limits the override to supervisor roles', () => {

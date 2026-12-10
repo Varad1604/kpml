@@ -18,7 +18,7 @@ import { MIN_PASSWORD_LENGTH } from '../../domain/types';
 import { deriveNet, isDecimalString } from '../../domain/decimal';
 import { invoiceKey, normalizeBillRef } from '../../domain/invoiceKey';
 import { MONEY, netPayable } from '../../domain/money';
-import { canRecordExit, hasRecordedGrn, needsGrn, DOC_CATEGORIES, REQUIRED_DOCUMENT_CATEGORIES, ERP_ORDER, HO_VISIBLE, ACCOUNTING_VISIBLE, docCategoryMeta, erpMilestoneMeta } from '../../domain/status';
+import { canRecordExit, hasRecordedGrn, needsGrn, QC_ACCEPTED, DOC_CATEGORIES, REQUIRED_DOCUMENT_CATEGORIES, ERP_ORDER, HO_VISIBLE, ACCOUNTING_VISIBLE, docCategoryMeta, erpMilestoneMeta } from '../../domain/status';
 import type {
   CreatedUser, CreateReceivingVisitInput, DocCategory, DocumentPackage, DocumentPackageView, OverviewData, QcInspection,
   QcQueueItem, QcSubmitInput, ReceivingVisit, TimelineEvent, User, VisitCounts,
@@ -27,6 +27,8 @@ import type {
 // v3: D-03 (2026-11-03) moved the QC decision to the QC Operator; older stored demo data is rebuilt.
 const DB_KEY = 'kpmpl-proto-db-v3';
 /** v0.5 receiving CSV columns (pending D-10). The server CSV (GET /reports/receiving.csv) uses the same. */
+const gateEntryKey = (reference: string) => reference.replace(/[\s-]+/g, '').toUpperCase();
+
 export const RECEIVING_CSV_COLUMNS = ['Gate Entry No.', 'Vehicle No.', 'Supplier', 'Material', 'Gross Wt (kg)', 'Tare Wt (kg)', 'Net Wt (kg)', 'QC status', 'Exit status', 'Exit time (IST)', 'GRN status', 'GRN No.', 'Entry time (IST)', 'Entered by'];
 const SESSION_KEY = 'kpmpl-proto-session-v3';
 
@@ -333,7 +335,12 @@ export const mockAdapter: ReceivingApi = {
       !s || [v.officialGateEntryRef, v.vehicleNumber, v.supplierDisplayName, v.officialGrnRef ?? ''].some((f) => normalize(f).includes(s)));
     if (q.qcStatus?.length) rows = rows.filter((v) => q.qcStatus!.includes(v.qcStatus));
     if (q.exitStatus) rows = rows.filter((v) => v.exitStatus === q.exitStatus);
-    if (q.grnStatus === 'official_pending') rows = rows.filter(v => v.grnStatus !== 'reference_recorded');
+    if (q.gateEntryNo) rows = rows.filter((v) => gateEntryKey(v.officialGateEntryRef) === gateEntryKey(q.gateEntryNo!));
+    if (q.gateWork === 'needs_tare') rows = rows.filter((v) => v.exitStatus === 'on_premises' && !v.tareWeight);
+    if (q.gateWork === 'ready_exit') rows = rows.filter(canRecordExit);
+    if (q.gateWork === 'waiting_qc') rows = rows.filter((v) => v.qcStatus === 'pending');
+    if (q.gateWork === 'awaiting_decision') rows = rows.filter((v) => v.qcStatus === 'submitted');
+    if (q.grnStatus === 'official_pending') rows = rows.filter(needsGrn);
     else if (q.grnStatus) rows = rows.filter((v) => v.grnStatus === q.grnStatus);
     const arrived = (v: ReceivingVisit) => v.arrivedAt ?? v.createdAt;
     // Trucks that arrived in the last N days, newest arrival first (the work lists).
@@ -371,7 +378,7 @@ export const mockAdapter: ReceivingApi = {
       today: vs.filter((v) => isToday(v.arrivedAt ?? v.createdAt)).length,
       needsTare: vs.filter((v) => v.exitStatus === 'on_premises' && !v.tareWeight).length,
       readyExit: vs.filter(canRecordExit).length,
-      grnPending: vs.filter(needsGrn).length,
+      grnPending: db.visits.filter(needsGrn).length,
       onPremises: vs.filter((v) => v.exitStatus === 'on_premises').length,
       done: vs.filter((v) => v.exitStatus === 'exited' && (v.qcStatus === 'rejected' || hasRecordedGrn(v))).length,
       days,
@@ -421,9 +428,9 @@ export const mockAdapter: ReceivingApi = {
 
     // Demonstration duplicate rule: exact same official ref already exists. The real
     // uniqueness scope is NOT decided (KPM-X-003, D-01) — the backend will own this.
-    const dup = db.visits.find((v) => v.officialGateEntryRef === input.officialGateEntryRef);
+    const dup = db.visits.find((v) => gateEntryKey(v.officialGateEntryRef) === gateEntryKey(input.officialGateEntryRef));
     if (dup) {
-      throw new ApiError('DUPLICATE_CANDIDATE',
+      throw new ApiError('DUPLICATE_GATE_ENTRY',
         `A receiving visit with Gate Entry Number ${dup.officialGateEntryRef} already exists (vehicle ${dup.vehicleNumber}).`,
         409, { officialGateEntryRef: 'This Gate Entry Number is already recorded.' }, requestId(), { existingId: dup.id });
     }
@@ -552,11 +559,7 @@ export const mockAdapter: ReceivingApi = {
     // Prototype assumptions (D-04): empty weighment precedes exit (02 §1), and QC must have
     // recorded readings. QC submission alone never triggers exit (05 §3).
     if (!v.tareWeight) throw rule('Record the tare (empty) weight before recording exit.');
-    if (v.qcStatus === 'pending' || v.qcStatus === 'in_progress') throw rule('QC has not submitted readings for this truck yet.');
-    // v0.8.3 (B-06): a final QC decision is needed; a rejected load keeps its exit path (mill procedure).
-    if (v.qcStatus === 'submitted') throw refuse('DOMAIN_RULE', 422, 'QC_NOT_CLEARED', 'QC has not recorded its decision for this truck yet. The truck can leave after QC accepts (or rejects) the load.');
-    if (v.qcStatus === 'returned') throw refuse('DOMAIN_RULE', 422, 'QC_NOT_CLEARED', 'QC asked for a re-check. The truck cannot leave until QC records a new decision.');
-    if (v.qcStatus !== 'rejected' && !hasRecordedGrn(v) && !v.handwrittenGrnRef) throw rule('Record the GRN before letting an accepted truck leave.');
+    if (!QC_ACCEPTED.some((status) => status === v.qcStatus)) throw refuse('QC_NOT_ACCEPTED', 409, 'QC_NOT_ACCEPTED', 'Wait for an accepted QC decision.');
     const fields: Record<string, string> = {};
     if (!input.millChecksConfirmed) fields.millChecksConfirmed = 'Confirm the mill’s exit checks were completed.';
     const at = Date.parse(input.physicalExitAt);

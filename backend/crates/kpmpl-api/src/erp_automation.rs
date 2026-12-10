@@ -177,7 +177,14 @@ impl ErpAutomation {
                 _ = tokio::time::sleep(wait) => {}
                 _ = manual_rx.recv() => {
                     info!("Manual ERP sync triggered");
-                    self.run_sync_cycle(true, true).await;
+                    let manual_ok = self.run_sync_cycle(true, true).await;
+                    let manual_wait = if manual_ok {
+                        self.poll_interval_secs
+                    } else {
+                        FAILURE_BACKOFF_SECS
+                    };
+                    tokio::time::sleep(Duration::from_secs(manual_wait)).await;
+                    while manual_rx.try_recv().is_ok() {}
                 }
             }
         }
@@ -249,7 +256,7 @@ impl ErpAutomation {
                     continue;
                 }
             }
-            let mut gate_poll_succeeded = false;
+            let gate_poll_succeeded;
             match self.poll_table(table, full).await {
                 Ok(result) => {
                     any_read = true;
@@ -285,6 +292,7 @@ impl ErpAutomation {
                         new_cursor: None,
                     };
                     self.record_sync_log(&result).await;
+                    break;
                 }
             }
             if table.table_name == "GateInOut" {
@@ -299,6 +307,7 @@ impl ErpAutomation {
                     Err(error) => {
                         error!(%error, "DataMan receiving field refresh failed");
                         all_ok = false;
+                        break;
                     }
                 }
             } else if table.table_name == "GateInOut" && enrich {
@@ -336,6 +345,22 @@ impl ErpAutomation {
     }
 
     async fn apply_receiving_enrichment(&self, rows: &[serde_json::Value]) -> Result<u64, String> {
+        let mut tx = self.pool.begin().await.map_err(|error| error.to_string())?;
+        sqlx::query(
+            "INSERT INTO receiving_grn_exceptions (visit_id,grn_key,grn_ref,state)
+             SELECT v.id,kpmpl_grn_key(s.grn_ref),BTRIM(s.grn_ref),
+                    CASE WHEN v.exit_status='on_premises' AND v.physical_exit_at IS NULL
+                         AND s.exited_at IS NULL
+                         AND (COALESCE(v.arrived_at,v.created_at) AT TIME ZONE 'Asia/Kolkata')::date
+                             >= (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')::date - 2
+                    THEN 'pending' ELSE 'deferred' END
+             FROM jsonb_to_recordset($1) AS s(doc_id text, grn_ref text, exited_at timestamptz)
+             JOIN receiving_visits v ON v.official_gate_entry_ref=s.doc_id
+             WHERE kpmpl_grn_key(s.grn_ref) IS NOT NULL
+               AND v.qc_status NOT IN ('accepted','accepted_with_deduction')
+               AND v.voided_at IS NULL AND v.gate_duplicate_of IS NULL
+             ORDER BY v.id FOR UPDATE OF v ON CONFLICT DO NOTHING",
+        ).bind(sqlx::types::Json(rows)).execute(&mut *tx).await.map_err(|error| error.to_string())?;
         let result = sqlx::query(
         r#"
         -- DataMan is the source of truth, the same rule the detail screen (get_visit) uses:
@@ -356,11 +381,8 @@ impl ErpAutomation {
                 COALESCE(NULLIF(BTRIM(source.tare), ''), visit.tare_weight_value) AS tare,
                 COALESCE(NULLIF(BTRIM(source.po_ref), ''), visit.po_ref) AS po_ref,
                 COALESCE(NULLIF(BTRIM(source.challan_ref), ''), visit.challan_ref) AS challan_ref,
-                COALESCE(NULLIF(BTRIM(source.grn_ref), ''), visit.official_grn_ref) AS grn_ref,
-                CASE WHEN NULLIF(BTRIM(source.grn_ref), '') IS NOT NULL THEN
-                    CASE WHEN visit.qc_status IN ('accepted', 'accepted_with_deduction')
-                         THEN 'reference_recorded' ELSE 'not_recorded' END
-                    ELSE visit.grn_status END AS grn_status,
+                CASE WHEN grn.can_attach THEN BTRIM(source.grn_ref) ELSE visit.official_grn_ref END AS grn_ref,
+                CASE WHEN grn.can_attach THEN 'reference_recorded' ELSE visit.grn_status END AS grn_status,
                 -- The gate remark (GateInOut.Remark) replaces only an empty note or the sync
                 -- placeholder; a note written in the app (e.g. a manual-override reason) stays.
                 CASE WHEN NULLIF(BTRIM(source.remark), '') IS NOT NULL
@@ -370,6 +392,10 @@ impl ErpAutomation {
                 CASE WHEN source.exited_at IS NOT NULL THEN 'exited' ELSE visit.exit_status END AS exit_status
             FROM receiving_visits AS visit
             JOIN source ON visit.official_gate_entry_ref = source.doc_id
+            CROSS JOIN LATERAL (SELECT NULLIF(BTRIM(source.grn_ref), '') IS NOT NULL
+                AND visit.qc_status IN ('accepted','accepted_with_deduction')
+                AND NOT kpmpl_grn_exception_blocks(visit.id, source.grn_ref) AS can_attach) grn
+            WHERE visit.gate_duplicate_of IS NULL AND visit.voided_at IS NULL
         ), ranked AS (
             SELECT calc0.*, kpmpl_grn_key(calc0.grn_ref) AS grn_key,
                 row_number() OVER (PARTITION BY kpmpl_grn_key(calc0.grn_ref), calc0.grn_fy
@@ -434,9 +460,10 @@ impl ErpAutomation {
         "#,
     )
     .bind(sqlx::types::Json(rows))
-    .execute(&self.pool)
+    .execute(&mut *tx)
     .await
     .map_err(|error| error.to_string())?;
+        tx.commit().await.map_err(|error| error.to_string())?;
         // R8-1: queue every DataMan GRN the update above did not link because another truck
         // already holds it in the same financial year (flag only; nothing is deleted).
         let _ = sqlx::query(
@@ -665,7 +692,7 @@ impl ErpAutomation {
         now: DateTime<Utc>,
     ) -> Result<bool, String> {
         let doc_id: String = field(row, "doc_id")?;
-        let vehicle: String = field(row, "vehicle_number")?;
+        let vehicle: String = kpmpl_domain::plate_key(&field(row, "vehicle_number")?);
         let supplier: String = field(row, "supplier_name")?;
         let material: String = field(row, "material_name")?;
         let challan_ref: Option<String> = opt_field(row, "challan_ref");
@@ -687,7 +714,7 @@ impl ErpAutomation {
 
         // Idempotency: official_gate_entry_ref is UNIQUE in receiving_visits.
         let existing: Option<Uuid> = sqlx::query_scalar(
-            "SELECT id FROM receiving_visits WHERE official_gate_entry_ref = $1",
+            "SELECT id FROM receiving_visits WHERE kpmpl_gate_entry_key(official_gate_entry_ref) = kpmpl_gate_entry_key($1) AND gate_duplicate_of IS NULL AND voided_at IS NULL",
         )
         .bind(&doc_id)
         .fetch_optional(&self.pool)
@@ -716,13 +743,14 @@ impl ErpAutomation {
             unit: "kg".to_string(),
         });
 
-        sqlx::query(
+        let inserted = sqlx::query(
         r#"
         INSERT INTO receiving_visits (
             id, official_gate_entry_ref, vehicle_number, supplier_display_name, material_display_name,
             challan_ref, po_ref, arrived_at, gross_weight_value, gross_weight_unit,
             notes, qc_status, exit_status, grn_status, created_by, created_at, updated_at, version
         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'kg', $10, 'pending', 'on_premises', 'not_recorded', 'erp_automation', $11, $12, 1)
+        ON CONFLICT DO NOTHING
         "#,
     )
     .bind(&id)
@@ -740,6 +768,7 @@ impl ErpAutomation {
     .execute(&self.pool)
     .await
     .map_err(|e| format!("insert receiving_visits failed: {e}"))?;
+        if inserted.rows_affected() == 0 { return Ok(false); }
 
         // Reconciliation: check supplier/material against reference_data.
         let supplier_known: Option<i64> = sqlx::query_scalar(
@@ -1122,16 +1151,21 @@ mod tests {
         .bind(visit_id)
         .fetch_one(&pool)
         .await?;
-        assert_eq!(state, ("not_recorded".to_owned(), Some("QA-C3-GRN".to_owned())));
+        assert_eq!(state, ("not_recorded".to_owned(), None));
         let flag_count: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM erp_reconciliation_queue
-             WHERE local_ref=$1 AND discrepancy_type='grn_before_qc' AND status='open'",
+            "SELECT count(*) FROM receiving_grn_exceptions
+             WHERE visit_id=$1 AND grn_ref='QA-C3-GRN' AND state='pending'",
         )
-        .bind(visit_id.to_string())
+        .bind(visit_id)
         .fetch_one(&pool)
         .await?;
         assert_eq!(flag_count, 1);
+        let denied = sqlx::query("UPDATE receiving_visits SET official_grn_ref='QA-C3-GRN' WHERE id=$1")
+            .bind(visit_id).execute(&pool).await;
+        assert!(denied.is_err(), "pre-QC GRN writes must fail at the database boundary");
 
+        sqlx::query("UPDATE receiving_grn_exceptions SET state='held' WHERE visit_id=$1")
+            .bind(visit_id).execute(&pool).await?;
         sqlx::query("UPDATE receiving_visits SET qc_status='accepted' WHERE id=$1")
             .bind(visit_id)
             .execute(&pool)

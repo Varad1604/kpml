@@ -25,13 +25,15 @@ export function readyForPackage(v: ReceivingVisit, allowHandwritten: boolean): b
 }
 
 export function canRecordExit(v: ReceivingVisit): boolean {
+  if (v.eligibility) return v.eligibility.readyExit;
   return v.exitStatus === 'on_premises' && !!v.tareWeight
-    && (v.qcStatus === 'rejected' || (QC_ACCEPTED.some((status) => status === v.qcStatus) && (hasRecordedGrn(v) || !!v.handwrittenGrnRef)));
+    && QC_ACCEPTED.some((status) => status === v.qcStatus);
 }
 
 export function needsGrn(v: ReceivingVisit): boolean {
+  if (v.eligibility) return v.eligibility.needsGrn;
   return QC_ACCEPTED.some((status) => status === v.qcStatus) && !hasRecordedGrn(v)
-    && (v.exitStatus === 'exited' || !!v.tareWeight);
+    && v.exitStatus === 'exited';
 }
 
 export const exitStatusMeta: Record<ExitStatus, { label: string; tone: Tone }> = {

@@ -19,6 +19,7 @@
  */
 import type { ReceivingApi, WorkPage, MasterItem } from '../ReceivingApi';
 import { ApiError, type ApiErrorCode } from '../errors';
+import type { GrnQcException } from '../../domain/types';
 import { config } from '../../config';
 import { emitSessionExpired } from '../../auth/sessionEvents';
 import { uuidV4 } from '../../lib/ids';
@@ -28,7 +29,7 @@ import type {
 } from '../../domain/types';
 
 export const KNOWN_ERROR_CODES: readonly ApiErrorCode[] = [
-  'UNAUTHENTICATED', 'FORBIDDEN', 'NOT_FOUND', 'VALIDATION_FAILED', 'DUPLICATE_CANDIDATE', 'VEHICLE_ALREADY_INSIDE', 'GRN_ALREADY_USED',
+  'UNAUTHENTICATED', 'FORBIDDEN', 'NOT_FOUND', 'VALIDATION_FAILED', 'QC_NOT_ACCEPTED', 'DUPLICATE_GATE_ENTRY', 'DUPLICATE_CANDIDATE', 'VEHICLE_ALREADY_INSIDE', 'GRN_ALREADY_USED',
   'VERSION_CONFLICT', 'DOMAIN_RULE', 'NETWORK_UNAVAILABLE', 'SERVER_ERROR',
 ];
 /**
@@ -51,11 +52,11 @@ export const SERVER_CODE_ALIASES: Readonly<Record<string, ApiErrorCode>> = {
   // Round 5 server codes.
   PRECONDITION_REQUIRED: 'VERSION_CONFLICT', RATE_LIMITED: 'DOMAIN_RULE', PASSWORD_CHANGE_REQUIRED: 'FORBIDDEN',
   NA_PENDING_APPROVAL: 'DOMAIN_RULE', IDEMPOTENCY_KEY_REUSED: 'DOMAIN_RULE', WEIGHT_CORRECTION_NOT_ALLOWED: 'VALIDATION_FAILED',
-  DATAMAN_UNAVAILABLE: 'NETWORK_UNAVAILABLE', DATAMAN_NOT_FOUND: 'VALIDATION_FAILED', GRN_MISMATCH: 'DOMAIN_RULE', GRN_NOT_IN_DATAMAN: 'DOMAIN_RULE',
+  DATAMAN_UNAVAILABLE: 'NETWORK_UNAVAILABLE', DATAMAN_NOT_FOUND: 'VALIDATION_FAILED', GRN_MISMATCH: 'DOMAIN_RULE', GRN_NOT_IN_DATAMAN: 'DOMAIN_RULE', GRN_EXCEPTION_BLOCKED: 'DOMAIN_RULE', PLATE_OVERRIDE_PENDING: 'DOMAIN_RULE',
   // Round 10 R9-1.
   HANDWRITTEN_GRN_DISABLED: 'VALIDATION_FAILED', SELF_APPROVAL_NOT_ALLOWED: 'FORBIDDEN',
   // Round 10 R10-1: vehicle number not in Indian format (field error; meta.canOverride for supervisors).
-  VEHICLE_NUMBER_FORMAT: 'VALIDATION_FAILED',
+  VEHICLE_NUMBER_FORMAT: 'VALIDATION_FAILED', INVALID_PLATE: 'VALIDATION_FAILED',
   BAD_REQUEST: 'VALIDATION_FAILED', BAD_QUERY: 'VALIDATION_FAILED', METHOD_NOT_ALLOWED: 'SERVER_ERROR', PAYLOAD_TOO_LARGE: 'VALIDATION_FAILED', UNSUPPORTED_MEDIA_TYPE: 'VALIDATION_FAILED',
 };
 const isKnownCode = (c: unknown): c is ApiErrorCode => typeof c === 'string' && (KNOWN_ERROR_CODES as readonly string[]).includes(c);
@@ -293,6 +294,9 @@ export function createHttpAdapter(deps: HttpAdapterDeps): ReceivingApi {
     getTimeline: (id) => call<TimelineEvent[]>('GET', `/receiving-visits/${enc(id)}/timeline`),
     getReferenceData: () => call<ReferenceData>('GET', '/reference-data/receiving'),
     getVisitCounts: (days) => call<VisitCounts>('GET', `/receiving-visits/counts${qs(days ? { days } : {})}`),
+    approvePlateOverride: (id, reason, opts) => call<{ approved: boolean }>('POST', `/receiving-visits/${enc(id)}/plate-override-approval`, { json: { reason }, ...v(opts) }),
+    listGrnQcExceptions: (older) => call<GrnQcException[]>('GET', older ? '/grn-qc-exceptions?older=true' : '/grn-qc-exceptions'),
+    resolveGrnQcException: (input, opts) => call<{ state: string }>('POST', '/grn-qc-exceptions', { json: input, idempotencyKey: opts.idempotencyKey }),
     listGrnReplacementApprovals: () => call<ReceivingVisit[]>('GET', '/grn-replacement-approvals'),
     listDataManGateEntries: () => call<DataManGateEntry[]>('GET', '/erp/gate-entries/recent'),
     getGatePrefill: (docId) => call<DataManPrefillData>('GET', `/erp/prefill/gate/${enc(docId)}`, { timeoutMs: 12_000 }),

@@ -11,6 +11,8 @@ import type {
   ReferenceData, TemporaryPasswordResult, VisitCounts, DataManGateEntry, DataManPrefillData, TimelineEvent, UpdatePackageInput, UpdateUserInput, User, VisitListQuery,
 } from '../domain/types';
 
+import type { GrnQcException } from '../domain/types';
+
 export interface WriteOptions {
   /** Same key on retry ⇒ server returns the original result instead of a duplicate. */
   idempotencyKey: string;
@@ -44,6 +46,9 @@ export interface ReceivingApi {
   /** The Gate work lists as numbers, over trucks that arrived in the last `days` days. */
   getVisitCounts?(days?: number): Promise<VisitCounts>;
   /** Pending handwritten/official GRN replacement decisions for existing approvers. */
+  approvePlateOverride?(id: string, reason: string, opts: VersionedWrite): Promise<{ approved: boolean }>;
+  listGrnQcExceptions?(older?: boolean): Promise<GrnQcException[]>;
+  resolveGrnQcException?(input: { visitId: string; grnRef: string; decision: 'hold' | 'void'; reason: string }, opts: WriteOptions): Promise<{ state: string }>;
   listGrnReplacementApprovals(): Promise<ReceivingVisit[]>;
   /** Zero typing: DataMan gate entries for the New truck picker (live only; absent in mock). */
   listDataManGateEntries?(): Promise<DataManGateEntry[]>;

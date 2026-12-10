@@ -397,8 +397,100 @@ async fn audited_write_role_matrix(pool: PgPool) -> Result<(), Box<dyn std::erro
                 .json(&json!({"physicalExitAt":chrono::Utc::now().to_rfc3339(),"millChecksConfirmed":true}))
                 .await;
             exit.assert_status(StatusCode::CONFLICT);
-            assert!(exit.text().contains("A final QC decision is required"), "{}", exit.text());
+            assert_eq!(exit.json::<Value>()["error"]["code"], "QC_NOT_ACCEPTED");
+            sqlx::query("UPDATE receiving_visits SET qc_status='submitted' WHERE id=$1")
+                .bind(visit_id).execute(&pool).await?;
+            for (route, body) in [
+                ("exit", json!({"physicalExitAt":chrono::Utc::now().to_rfc3339(),"millChecksConfirmed":true})),
+                ("grn-links", json!({"officialGrnRef":"QA-R11-UNDECIDED","verifiedInDataManByStaff":true})),
+            ] {
+                let blocked = server.post(&format!("/api/v1/receiving-visits/{visit_id}/{route}"))
+                    .add_header("cookie", &cookie)
+                    .add_header("x-requested-with", "kpmpl-web")
+                    .add_header("idempotency-key", Uuid::now_v7().to_string())
+                    .add_header("if-match", "2").json(&body).await;
+                blocked.assert_status(StatusCode::CONFLICT);
+                assert_eq!(blocked.json::<Value>()["error"]["code"], "QC_NOT_ACCEPTED");
+            }
+            sqlx::query("UPDATE receiving_visits SET qc_status='pending' WHERE id=$1")
+                .bind(visit_id).execute(&pool).await?;
             if *role == "gate_doc_authority" {
+                for (decision, expected) in [("hold", "held"), ("void", "void")] {
+                    let id = Uuid::now_v7();
+                    sqlx::query("INSERT INTO receiving_visits
+                        (id,official_gate_entry_ref,vehicle_number,supplier_display_name,material_display_name,created_by)
+                        VALUES ($1,$2,'MH04HD8740','Supplier','Material','fixture')")
+                        .bind(id).bind(format!("QA-R11-GRN-{id}")).execute(&pool).await?;
+                    sqlx::query("INSERT INTO receiving_grn_exceptions (visit_id,grn_key,grn_ref)
+                        VALUES ($1,kpmpl_grn_key('QA-R11-EARLY'),'QA-R11-EARLY')")
+                        .bind(id).execute(&pool).await?;
+                    let listed = server.get("/api/v1/grn-qc-exceptions").add_header("cookie", &cookie).await;
+                    listed.assert_status_ok();
+                    assert!(listed.json::<Value>()["data"].as_array().unwrap()
+                        .iter().any(|entry| entry["visitId"] == id.to_string()));
+                    let resolve = |reason: &str| {
+                        server.post("/api/v1/grn-qc-exceptions")
+                            .add_header("cookie", &cookie)
+                            .add_header("x-requested-with", "kpmpl-web")
+                            .add_header("idempotency-key", Uuid::now_v7().to_string())
+                            .json(&json!({"visitId":id,"grnRef":"QA-R11-EARLY","decision":decision,"reason":reason}))
+                    };
+                    resolve("short").await.assert_status(StatusCode::UNPROCESSABLE_ENTITY);
+                    let resolved = resolve("Reviewed with the receiving supervisor.").await;
+                    resolved.assert_status_ok();
+                    assert_eq!(resolved.json::<Value>()["data"]["state"], expected);
+                    let block: bool = sqlx::query_scalar("SELECT kpmpl_grn_exception_blocks($1,'QA-R11-EARLY')")
+                        .bind(id).fetch_one(&pool).await?;
+                    assert_eq!(block, decision == "void");
+                }
+                let stamp = Uuid::now_v7().simple().to_string();
+                let first_ref = format!("QA-R11-{stamp}");
+                let second_ref = format!("qa r11 {stamp}");
+                let create = |reference: &str, vehicle: &str| {
+                    server.post("/api/v1/receiving-visits")
+                        .add_header("cookie", &cookie)
+                        .add_header("x-requested-with", "kpmpl-web")
+                        .add_header("idempotency-key", Uuid::now_v7().to_string())
+                        .json(&json!({
+                            "officialGateEntryRef":reference,"vehicleNumber":vehicle,
+                            "supplierDisplayName":"Supplier","materialDisplayName":"Material",
+                            "grossWeight":{"value":"15000","unit":"kg"},"notes":"Manual race fixture for receiving."
+                        }))
+                };
+                let (first, second) = tokio::join!(
+                    async { create(&first_ref, "MH04HD8741").await },
+                    async { create(&second_ref, "MH04HD8742").await }
+                );
+                let (winner, loser) = if first.status_code() == StatusCode::CREATED { (first, second) } else { (second, first) };
+                winner.assert_status(StatusCode::CREATED);
+                loser.assert_status(StatusCode::CONFLICT);
+                let duplicate = loser.json::<Value>();
+                assert_eq!(duplicate["error"]["code"], "DUPLICATE_GATE_ENTRY");
+                assert_eq!(duplicate["error"]["meta"]["existingId"], winner.json::<Value>()["data"]["id"]);
+
+                let pending_id = Uuid::now_v7();
+                sqlx::query("INSERT INTO receiving_visits
+                    (id, official_gate_entry_ref, vehicle_number, supplier_display_name, material_display_name,
+                     created_by, qc_status, exit_status, tare_weight_value, grn_status, arrived_at)
+                    VALUES ($1,$2,'MH20AB1234','QA supplier','WASTE KRAFT',
+                            'fixture','accepted','on_premises','8000','not_recorded',NOW() - INTERVAL '10 days')")
+                    .bind(pending_id).bind(format!("QA-exit-before-grn-{pending_id}")).execute(&pool).await?;
+                let exit = server.post(&format!("/api/v1/receiving-visits/{pending_id}/exit"))
+                    .add_header("cookie", &cookie)
+                    .add_header("x-requested-with", "kpmpl-web")
+                    .add_header("idempotency-key", Uuid::now_v7().to_string())
+                    .add_header("if-match", "1")
+                    .json(&json!({"physicalExitAt":chrono::Utc::now().to_rfc3339(),"millChecksConfirmed":true}))
+                    .await;
+                exit.assert_status_ok();
+                let exited = exit.json::<Value>();
+                assert_eq!(exited["data"]["exitStatus"], "exited");
+                assert_eq!(exited["data"]["grnStatus"], "not_recorded");
+                let pending = server.get("/api/v1/receiving-visits?grnStatus=official_pending")
+                    .add_header("cookie", &cookie).await;
+                pending.assert_status_ok();
+                assert!(pending.json::<Value>()["data"]["data"].as_array().unwrap()
+                    .iter().any(|row| row["id"] == pending_id.to_string()));
                 for (suffix, qc, tare, grn) in [
                     ("qc-pending", "pending", None, "not_recorded"),
                     ("qc-progress", "in_progress", None, "not_recorded"),
@@ -430,11 +522,11 @@ async fn audited_write_role_matrix(pool: PgPool) -> Result<(), Box<dyn std::erro
                 assert_eq!(overview["gate"]["needsTare"], counts["needsTare"]);
                 assert_eq!(overview["gate"]["grnPending"], counts["grnPending"]);
 
-                let waiting_qc = server.get("/api/v1/receiving-visits?qcStatus=pending&qcStatus=in_progress&sinceDays=7&pageSize=1")
+                let waiting_qc = server.get("/api/v1/receiving-visits?gateWork=waiting_qc&sinceDays=7&pageSize=1")
                     .add_header("cookie", &cookie).await;
                 waiting_qc.assert_status_ok();
                 assert_eq!(waiting_qc.json::<Value>()["data"]["total"], overview["qc"]["awaitingInspection"]);
-                let pending_grn = server.get("/api/v1/receiving-visits?qcStatus=accepted&qcStatus=accepted_with_deduction&grnStatus=official_pending&sinceDays=7&pageSize=1")
+                let pending_grn = server.get("/api/v1/receiving-visits?qcStatus=accepted&qcStatus=accepted_with_deduction&grnStatus=official_pending&pageSize=1")
                     .add_header("cookie", &cookie).await;
                 pending_grn.assert_status_ok();
                 assert_eq!(pending_grn.json::<Value>()["data"]["total"], counts["grnPending"]);
@@ -1046,17 +1138,20 @@ async fn audited_write_role_matrix(pool: PgPool) -> Result<(), Box<dyn std::erro
                     .json(&json!({"physicalExitAt":at,"millChecksConfirmed":true}))
             };
             let now = chrono::Utc::now();
-            exit(now, "1").await.assert_status(StatusCode::CONFLICT);
-            server.post(&format!("/api/v1/receiving-visits/{id}/grn-links"))
+            exit(now + chrono::Duration::hours(1), "1").await.assert_status(StatusCode::CONFLICT);
+            exit(now - chrono::Duration::hours(3), "1").await.assert_status(StatusCode::CONFLICT);
+            let exited = exit(now, "1").await;
+            exited.assert_status_ok();
+            assert_eq!(exited.json::<Value>()["data"]["grnStatus"], "not_recorded");
+            let linked = server.post(&format!("/api/v1/receiving-visits/{id}/grn-links"))
                 .add_header("cookie", &cookie)
                 .add_header("x-requested-with", "kpmpl-web")
                 .add_header("idempotency-key", Uuid::now_v7().to_string())
-                .add_header("if-match", "1")
+                .add_header("if-match", "2")
                 .json(&json!({"officialGrnRef":format!("GRN-EXIT-{role}"),"verifiedInDataManByStaff":true}))
-                .await.assert_status_ok();
-            exit(now + chrono::Duration::hours(1), "2").await.assert_status(StatusCode::CONFLICT);
-            exit(now - chrono::Duration::hours(3), "2").await.assert_status(StatusCode::CONFLICT);
-            exit(now, "2").await.assert_status_ok();
+                .await;
+            linked.assert_status_ok();
+            assert_eq!(linked.json::<Value>()["data"]["exitStatus"], "exited");
 
             let paper_visit = Uuid::now_v7();
             sqlx::query(
@@ -1122,13 +1217,15 @@ async fn audited_write_role_matrix(pool: PgPool) -> Result<(), Box<dyn std::erro
                     supplier_display_name, material_display_name, tare_weight_value, qc_status, created_by)
                  VALUES ($1, $2, 'MH12AB1234', 'Supplier', 'Material', '8000', 'rejected', 'fixture')",
             ).bind(rejected).bind(rejected.to_string()).execute(&pool).await?;
-            server.post(&format!("/api/v1/receiving-visits/{rejected}/exit"))
+            let rejected_exit = server.post(&format!("/api/v1/receiving-visits/{rejected}/exit"))
                 .add_header("cookie", &cookie)
                 .add_header("x-requested-with", "kpmpl-web")
                 .add_header("idempotency-key", Uuid::now_v7().to_string())
                 .add_header("if-match", "1")
                 .json(&json!({"physicalExitAt":now,"millChecksConfirmed":true}))
-                .await.assert_status_ok();
+                .await;
+            rejected_exit.assert_status(StatusCode::CONFLICT);
+            assert_eq!(rejected_exit.json::<Value>()["error"]["code"], "QC_NOT_ACCEPTED");
         }
         if *role == "qc" {
             let closed = seed_package_visit(&pool).await?;
@@ -1638,16 +1735,16 @@ async fn audited_write_role_matrix(pool: PgPool) -> Result<(), Box<dyn std::erro
     }
     tokio::time::timeout(std::time::Duration::from_secs(3), scan_task).await???;
     let health = server.get("/api/v1/health").add_header("x-requested-with", "kpmpl-web").await.json::<Value>();
-    assert_eq!(health["dataman"], "down");
+    assert_eq!(health["dataman"], "degraded");
     assert_eq!(health.get("lastSyncAt"), Some(&Value::Null));
     assert_eq!(health["database"], "ok");
     assert_eq!(health["documentStore"], "ok");
     assert_eq!(health["status"], "degraded");
-    for status in ["ok", "degraded", "down"] {
+    for (status, expected) in [("ok", "ok"), ("degraded", "degraded"), ("down", "degraded")] {
         sqlx::query("INSERT INTO dataman_cycle_health VALUES (true,$1,now())
             ON CONFLICT (singleton) DO UPDATE SET status=excluded.status").bind(status).execute(&pool).await?;
         let health = server.get("/api/v1/health").add_header("x-requested-with", "kpmpl-web").await.json::<Value>();
-        assert_eq!(health["dataman"], status);
+        assert_eq!(health["dataman"], expected);
         if status != "ok" {
             assert_eq!(health["status"], "degraded");
         } else if health["database"] == "ok"
@@ -1692,7 +1789,7 @@ async fn dataman_confirmed_save_bypasses_unapproved_masters(
             R64_MATERIAL_GATE.to_string(),
             json!({
                 "entry": {
-                    "vehicle": "QA-R64-MATERIAL-TRUCK",
+                    "vehicle": "MH04HD8821",
                     "supplier": "QA-R64-approved-supplier",
                     "remark": "QA-R64 DataMan confirmed load"
                 },
@@ -1704,7 +1801,7 @@ async fn dataman_confirmed_save_bypasses_unapproved_masters(
             R64_SUPPLIER_GATE.to_string(),
             json!({
                 "entry": {
-                    "vehicle": "QA-R64-SUPPLIER-TRUCK",
+                    "vehicle": "MH04HD8822",
                     "supplier": R64_UNAPPROVED_SUPPLIER,
                     "remark": "QA-R64 DataMan confirmed load"
                 },
@@ -1716,7 +1813,7 @@ async fn dataman_confirmed_save_bypasses_unapproved_masters(
             "QA-R64-SUPPLIER-OVERRIDE".to_string(),
             json!({
                 "entry": {
-                    "vehicle": "QA-R64-SUPPLIER-OVERRIDE-TRUCK",
+                    "vehicle": "MH04HD8823",
                     "supplier": R64_UNAPPROVED_SUPPLIER,
                     "remark": "QA-R64 DataMan supplier override"
                 },
@@ -1725,10 +1822,10 @@ async fn dataman_confirmed_save_bypasses_unapproved_masters(
             }),
         ),
         (
-            "QA-R64-existing-visit".to_string(),
+            "DHOGate QA-R64-existing-visit".to_string(),
             json!({
                 "entry": {
-                    "vehicle": "QA-R64-EXISTING-TRUCK",
+                    "vehicle": "MH04HD8820",
                     "supplier": "QA-R64-approved-supplier",
                     "remark": "QA-R64 existing DataMan visit"
                 },
@@ -1827,13 +1924,13 @@ async fn dataman_confirmed_save_bypasses_unapproved_masters(
     let cases = [
         (
             R64_MATERIAL_GATE,
-            "QA-R64-MATERIAL-TRUCK",
+            "MH04HD8821",
             "QA-R64-approved-supplier",
             R64_UNAPPROVED_MATERIAL,
         ),
         (
             R64_SUPPLIER_GATE,
-            "QA-R64-SUPPLIER-TRUCK",
+            "MH04HD8822",
             R64_UNAPPROVED_SUPPLIER,
             "WASTE KRAFT",
         ),
@@ -1894,7 +1991,7 @@ async fn dataman_confirmed_save_bypasses_unapproved_masters(
         .add_header("idempotency-key", Uuid::now_v7().to_string())
         .json(&json!({
             "officialGateEntryRef": "QA-R64-SUPPLIER-OVERRIDE",
-            "vehicleNumber": "QA-R64-SUPPLIER-OVERRIDE-TRUCK",
+            "vehicleNumber": "MH04HD8823",
             "supplierDisplayName": "QA-R64-approved-supplier",
             "supplierOverrideReason": "short",
             "materialDisplayName": "WASTE KRAFT",
@@ -1910,7 +2007,7 @@ async fn dataman_confirmed_save_bypasses_unapproved_masters(
         .add_header("idempotency-key", Uuid::now_v7().to_string())
         .json(&json!({
             "officialGateEntryRef": "QA-R64-SUPPLIER-OVERRIDE",
-            "vehicleNumber": "QA-R64-SUPPLIER-OVERRIDE-TRUCK",
+            "vehicleNumber": "MH04HD8823",
             "supplierDisplayName": "QA-R64-approved-supplier",
             "supplierOverrideReason": "x".repeat(301),
             "materialDisplayName": "WASTE KRAFT",
@@ -1927,7 +2024,7 @@ async fn dataman_confirmed_save_bypasses_unapproved_masters(
         .add_header("idempotency-key", Uuid::now_v7().to_string())
         .json(&json!({
             "officialGateEntryRef": "QA-R64-SUPPLIER-OVERRIDE",
-            "vehicleNumber": "QA-R64-SUPPLIER-OVERRIDE-TRUCK",
+            "vehicleNumber": "MH04HD8823",
             "supplierDisplayName": "QA-R64-approved-supplier",
             "supplierOverrideReason": supplier_override_reason,
             "materialDisplayName": "WASTE KRAFT",
@@ -1948,15 +2045,15 @@ async fn dataman_confirmed_save_bypasses_unapproved_masters(
     let existing_id = Uuid::now_v7();
     sqlx::query("INSERT INTO receiving_visits
         (id,official_gate_entry_ref,vehicle_number,supplier_display_name,material_display_name,created_by,exit_status)
-        VALUES ($1,'QA-R64-existing-visit','QA-R64-EXISTING-TRUCK','QA-R64-approved-supplier','WASTE KRAFT','erp_automation','on_premises')")
+        VALUES ($1,'DHOGate QA-R64-existing-visit','MH04HD8820','QA-R64-approved-supplier','WASTE KRAFT','erp_automation','on_premises')")
         .bind(existing_id).execute(&pool).await?;
     let duplicate = server.post("/api/v1/receiving-visits")
         .add_header("cookie", &cookie)
         .add_header("x-requested-with", "kpmpl-web")
         .add_header("idempotency-key", Uuid::now_v7().to_string())
         .json(&json!({
-            "officialGateEntryRef": "QA-R64-existing-visit",
-            "vehicleNumber": "QA-R64-EXISTING-TRUCK",
+            "officialGateEntryRef": "DHOGate QA-R64-existing-visit",
+            "vehicleNumber": "MH04HD8820",
             "supplierDisplayName": "QA-R64-approved-supplier",
             "materialDisplayName": "WASTE KRAFT",
             "grossWeight": {"value": "14000", "unit": "kg"}
@@ -1964,8 +2061,8 @@ async fn dataman_confirmed_save_bypasses_unapproved_masters(
         .await;
     duplicate.assert_status(StatusCode::CONFLICT);
     let duplicate_body = duplicate.json::<Value>();
-    assert_eq!(duplicate_body["error"]["code"], "DUPLICATE_CANDIDATE");
-    assert!(duplicate_body["error"]["message"].as_str().unwrap_or_default().contains("already has a visit"));
+    assert_eq!(duplicate_body["error"]["code"], "DUPLICATE_GATE_ENTRY");
+    assert!(duplicate_body["error"]["message"].as_str().unwrap_or_default().contains("already in the register"));
     assert_eq!(duplicate_body["error"]["meta"]["existingId"], existing_id.to_string());
     let unchanged: String = sqlx::query_scalar("SELECT created_by FROM receiving_visits WHERE id=$1")
         .bind(existing_id).fetch_one(&pool).await?;
