@@ -3,7 +3,7 @@ import { historyLabel, historyDetail } from '../../lib/historyLabels';
 import { DataManNotice } from '../dataman/DataManBits';
 import { useLocation, useParams } from 'react-router-dom';
 import { useAuth } from '../../auth/AuthContext';
-import { useState } from 'react';
+import { useCallback, useState } from 'react';
 import { can, canOverrideOpenPlate } from '../../auth/permissions';
 import { Button, ButtonLink } from '../../components/ui/Button';
 import { Alert } from '../../components/ui/States';
@@ -32,8 +32,8 @@ const DETAIL_TIMEOUT_MS = 15_000;
 
 function loadVisitDetail(id: string) {
   let timeout: number | undefined;
-  const detail = Promise.all([api.getVisit(id), api.getQcInspection(id).catch(() => null), api.getTimeline(id)])
-    .then(([visit, inspection, timeline]) => ({ visit, inspection, timeline }));
+  const detail = Promise.all([api.getVisit(id, { local: true }), api.getQcInspection(id).catch(() => null), api.getTimeline(id)])
+    .then(([visit, inspection, timeline]) => ({ id, visit, inspection, timeline }));
   const timedOut = new Promise<never>((_, reject) => {
     timeout = window.setTimeout(() => reject(new ApiError(
       'NETWORK_UNAVAILABLE', 'Truck details took too long to load. Retry.', 0, {}, undefined, { timeout: true, read: true },
@@ -49,13 +49,17 @@ export function VisitDetailPage() {
   const notice = (useLocation().state as { notice?: string } | null)?.notice;
   const [plateReason, setPlateReason] = useState('');
   const plateWrite = useWrite();
-  const { state, reload } = useAsync(() => loadVisitDetail(id), [id]);
+  const { state, reload: reloadLocal } = useAsync(() => loadVisitDetail(id), [id]);
+  const { state: live, reload: reloadLive } = useAsync(() => api.getVisit(id), [id]);
+  const reload = useCallback(() => { reloadLocal(); reloadLive(); }, [reloadLocal, reloadLive]);
   useQcRefresh(reload);
   const crumbs = [{ label: 'Receiving Register', to: '/receiving' }, { label: 'Entry' }];
 
-  if (state.status === 'loading' && !state.data) return <><PageHeader back="/home" title="Receiving entry" crumbs={crumbs} /><LoadingState /></>;
   if (state.status === 'error') return <><PageHeader back="/home" title="Receiving entry" crumbs={crumbs} /><ErrorState error={state.error} onRetry={reload} /></>;
-  const { visit: v, inspection, timeline } = state.data!;
+  if (state.data?.id !== id) return <><PageHeader back="/home" title="Receiving entry" crumbs={crumbs} /><LoadingState /></>;
+  const { visit, inspection, timeline } = state.data;
+  const v = live.status === 'success' && live.data.id === visit.id && live.data.version >= visit.version ? live.data : visit;
+  const dataMan = live.status === 'error' ? { status: 'unavailable' as const, data: null } : v.dataMan;
   const net = deriveNet(v.grossWeight, v.tareWeight);
   const gateEntry = displayValue(v.officialGateEntryRef);
   const latest = v.latestQcRevision === undefined ? inspection?.revisions.at(-1) : v.latestQcRevision;
@@ -105,7 +109,7 @@ export function VisitDetailPage() {
           </>}
         </Alert>
       )}
-      <DataManNotice v={v} onRetry={reload} />
+      <DataManNotice v={{ dataMan }} onRetry={reloadLive} />
       <GrnReplacementPanel v={v} onDecided={() => reload()} onReload={reload} className="mb-8" />
 
       <div className="mx-auto min-w-0 max-w-[1216px]">
