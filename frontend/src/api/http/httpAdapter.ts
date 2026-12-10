@@ -55,7 +55,7 @@ export const SERVER_CODE_ALIASES: Readonly<Record<string, ApiErrorCode>> = {
   // Round 10 R9-1.
   HANDWRITTEN_GRN_DISABLED: 'VALIDATION_FAILED', SELF_APPROVAL_NOT_ALLOWED: 'FORBIDDEN',
   // Round 10 R10-1: vehicle number not in Indian format (field error; meta.canOverride for supervisors).
-  VEHICLE_NUMBER_FORMAT: 'VALIDATION_FAILED',
+  VEHICLE_NUMBER_FORMAT: 'VALIDATION_FAILED', INVALID_PLATE: 'VALIDATION_FAILED',
   BAD_REQUEST: 'VALIDATION_FAILED', BAD_QUERY: 'VALIDATION_FAILED', METHOD_NOT_ALLOWED: 'SERVER_ERROR', PAYLOAD_TOO_LARGE: 'VALIDATION_FAILED', UNSUPPORTED_MEDIA_TYPE: 'VALIDATION_FAILED',
 };
 const isKnownCode = (c: unknown): c is ApiErrorCode => typeof c === 'string' && (KNOWN_ERROR_CODES as readonly string[]).includes(c);

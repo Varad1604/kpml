@@ -1761,7 +1761,7 @@ async fn dataman_confirmed_save_bypasses_unapproved_masters(
             R64_MATERIAL_GATE.to_string(),
             json!({
                 "entry": {
-                    "vehicle": "QA-R64-MATERIAL-TRUCK",
+                    "vehicle": "MH04HD8821",
                     "supplier": "QA-R64-approved-supplier",
                     "remark": "QA-R64 DataMan confirmed load"
                 },
@@ -1773,7 +1773,7 @@ async fn dataman_confirmed_save_bypasses_unapproved_masters(
             R64_SUPPLIER_GATE.to_string(),
             json!({
                 "entry": {
-                    "vehicle": "QA-R64-SUPPLIER-TRUCK",
+                    "vehicle": "MH04HD8822",
                     "supplier": R64_UNAPPROVED_SUPPLIER,
                     "remark": "QA-R64 DataMan confirmed load"
                 },
@@ -1785,7 +1785,7 @@ async fn dataman_confirmed_save_bypasses_unapproved_masters(
             "QA-R64-SUPPLIER-OVERRIDE".to_string(),
             json!({
                 "entry": {
-                    "vehicle": "QA-R64-SUPPLIER-OVERRIDE-TRUCK",
+                    "vehicle": "MH04HD8823",
                     "supplier": R64_UNAPPROVED_SUPPLIER,
                     "remark": "QA-R64 DataMan supplier override"
                 },
@@ -1797,7 +1797,7 @@ async fn dataman_confirmed_save_bypasses_unapproved_masters(
             "DHOGate QA-R64-existing-visit".to_string(),
             json!({
                 "entry": {
-                    "vehicle": "QA-R64-EXISTING-TRUCK",
+                    "vehicle": "MH04HD8820",
                     "supplier": "QA-R64-approved-supplier",
                     "remark": "QA-R64 existing DataMan visit"
                 },
@@ -1896,13 +1896,13 @@ async fn dataman_confirmed_save_bypasses_unapproved_masters(
     let cases = [
         (
             R64_MATERIAL_GATE,
-            "QA-R64-MATERIAL-TRUCK",
+            "MH04HD8821",
             "QA-R64-approved-supplier",
             R64_UNAPPROVED_MATERIAL,
         ),
         (
             R64_SUPPLIER_GATE,
-            "QA-R64-SUPPLIER-TRUCK",
+            "MH04HD8822",
             R64_UNAPPROVED_SUPPLIER,
             "WASTE KRAFT",
         ),
@@ -1963,7 +1963,7 @@ async fn dataman_confirmed_save_bypasses_unapproved_masters(
         .add_header("idempotency-key", Uuid::now_v7().to_string())
         .json(&json!({
             "officialGateEntryRef": "QA-R64-SUPPLIER-OVERRIDE",
-            "vehicleNumber": "QA-R64-SUPPLIER-OVERRIDE-TRUCK",
+            "vehicleNumber": "MH04HD8823",
             "supplierDisplayName": "QA-R64-approved-supplier",
             "supplierOverrideReason": "short",
             "materialDisplayName": "WASTE KRAFT",
@@ -1979,7 +1979,7 @@ async fn dataman_confirmed_save_bypasses_unapproved_masters(
         .add_header("idempotency-key", Uuid::now_v7().to_string())
         .json(&json!({
             "officialGateEntryRef": "QA-R64-SUPPLIER-OVERRIDE",
-            "vehicleNumber": "QA-R64-SUPPLIER-OVERRIDE-TRUCK",
+            "vehicleNumber": "MH04HD8823",
             "supplierDisplayName": "QA-R64-approved-supplier",
             "supplierOverrideReason": "x".repeat(301),
             "materialDisplayName": "WASTE KRAFT",
@@ -1996,7 +1996,7 @@ async fn dataman_confirmed_save_bypasses_unapproved_masters(
         .add_header("idempotency-key", Uuid::now_v7().to_string())
         .json(&json!({
             "officialGateEntryRef": "QA-R64-SUPPLIER-OVERRIDE",
-            "vehicleNumber": "QA-R64-SUPPLIER-OVERRIDE-TRUCK",
+            "vehicleNumber": "MH04HD8823",
             "supplierDisplayName": "QA-R64-approved-supplier",
             "supplierOverrideReason": supplier_override_reason,
             "materialDisplayName": "WASTE KRAFT",
@@ -2017,7 +2017,7 @@ async fn dataman_confirmed_save_bypasses_unapproved_masters(
     let existing_id = Uuid::now_v7();
     sqlx::query("INSERT INTO receiving_visits
         (id,official_gate_entry_ref,vehicle_number,supplier_display_name,material_display_name,created_by,exit_status)
-        VALUES ($1,'DHOGate QA-R64-existing-visit','QA-R64-EXISTING-TRUCK','QA-R64-approved-supplier','WASTE KRAFT','erp_automation','on_premises')")
+        VALUES ($1,'DHOGate QA-R64-existing-visit','MH04HD8820','QA-R64-approved-supplier','WASTE KRAFT','erp_automation','on_premises')")
         .bind(existing_id).execute(&pool).await?;
     let duplicate = server.post("/api/v1/receiving-visits")
         .add_header("cookie", &cookie)
@@ -2025,7 +2025,7 @@ async fn dataman_confirmed_save_bypasses_unapproved_masters(
         .add_header("idempotency-key", Uuid::now_v7().to_string())
         .json(&json!({
             "officialGateEntryRef": "DHOGate QA-R64-existing-visit",
-            "vehicleNumber": "QA-R64-EXISTING-TRUCK",
+            "vehicleNumber": "MH04HD8820",
             "supplierDisplayName": "QA-R64-approved-supplier",
             "materialDisplayName": "WASTE KRAFT",
             "grossWeight": {"value": "14000", "unit": "kg"}

@@ -21,7 +21,7 @@ import { StepIndicator, StepPanel, SuccessPanel, SummaryList, WizardFooter } fro
 import { NumberPlate } from '../../components/truck/TruckCard';
 import type { DataManGateEntry, DataManPrefillData } from '../../domain/types';
 import { DM_BADGE, FromDataMan, QuickReasons, istInputFromIso, useAutoRefresh } from '../dataman/DataManBits';
-import { PLATE_FORMAT_HINT, PLATE_FORMAT_OTHERS, isPlateFormatRefusal, plateFormatOverridable } from '../../domain/plate';
+import { PLATE_FORMAT_HINT, isIndianPlate, normalizePlate } from '../../domain/plate';
 
 interface FormValues {
   officialGateEntryRef: string;
@@ -67,7 +67,7 @@ function validate(v: FormValues): { errors: Errors; payload?: CreateReceivingVis
     errors: {},
     payload: {
       officialGateEntryRef: v.officialGateEntryRef, // exact string: zeros/suffixes preserved
-      vehicleNumber: v.vehicleNumber.trim(),
+      vehicleNumber: normalizePlate(v.vehicleNumber),
       supplierDisplayName: v.supplierDisplayName.trim(),
       materialDisplayName: v.materialDisplayName.trim(),
       challanRef: v.challanRef.trim() || undefined,
@@ -294,6 +294,17 @@ export function NewReceivingPage() {
     for (const k of stepFields[step] ?? []) if (e[k]) mine[k] = e[k];
     setErrors(mine);
     if (Object.keys(mine).length) return;
+    if (step === 0 && !isIndianPlate(values.vehicleNumber)) {
+      if (!plateFormatAsked) {
+        setErrors({ vehicleNumber: PLATE_FORMAT_HINT });
+        return;
+      }
+      const length = plateFormatReason.trim().length;
+      if (length < 10 || length > 300) {
+        setPlateFormatError('Enter a reason of 10 to 300 characters.');
+        return;
+      }
+    }
     if (step === 0 && !locked.officialGateEntryRef && api.listVisits) {
       setSubmitting(true);
       setServerError(null);
@@ -332,8 +343,13 @@ export function NewReceivingPage() {
       if (plateOverride.trim().length < 10) { setServerError(serverError); setErrors({ vehicleNumber: 'Give the reason for a second entry (at least 10 characters).' }); return; }
       payload = { ...payload, duplicateOverrideReason: plateOverride.trim() };
     }
-    if (payload && plateFormatAsked && canOverrideOpenPlate(user) && plateFormatReason.trim()) {
-      if (plateFormatReason.trim().length < 10) { setPlateFormatError('Give the reason to accept this vehicle number (at least 10 characters).'); setStep(0); return; }
+    if (payload && !isIndianPlate(values.vehicleNumber)) {
+      const length = plateFormatReason.trim().length;
+      if (!plateFormatAsked || length < 10 || length > 300) {
+        setErrors({ vehicleNumber: PLATE_FORMAT_HINT });
+        setStep(0);
+        return;
+      }
       payload = { ...payload, plateFormatOverrideReason: plateFormatReason.trim() };
     }
     setPlateFormatError(undefined);
@@ -348,7 +364,6 @@ export function NewReceivingPage() {
     } catch (err) {
       const apiErr = toApiError(err);
       setServerError(apiErr);
-      if (plateFormatOverridable(apiErr)) setPlateFormatAsked(true);
       if (apiErr.code === 'VALIDATION_FAILED' || apiErr.code === 'DUPLICATE_CANDIDATE') {
         const mapped: Errors = {};
         for (const [k, msg] of Object.entries(apiErr.fields)) mapped[(k === 'grossWeight' ? 'gross' : k) as keyof FormValues] = msg;
@@ -449,12 +464,14 @@ export function NewReceivingPage() {
             <TextField label="Vehicle No." required mono autoComplete="off" spellCheck={false} autoCapitalize="characters" placeholder="MH15-AB-1234"
               value={values.vehicleNumber} onChange={set('vehicleNumber')} onBlur={blur('vehicleNumber')} error={errors.vehicleNumber}
               hint={picked && !manual.has('vehicleNumber') ? undefined : PLATE_FORMAT_HINT} {...lockProps('vehicleNumber')} />
-            {plateFormatAsked && canOverrideOpenPlate(user) && (
-              <TextAreaField label="Reason to accept this vehicle number (supervisor)" value={plateFormatReason} maxLength={300} rows={2}
-                onChange={(e) => { setPlateFormatReason(e.target.value); setPlateFormatError(undefined); }} error={plateFormatError}
-                hint="Only for a real plate in another format (army, temporary or foreign). At least 10 characters. Saved in the audit log." />
+            {!isIndianPlate(values.vehicleNumber) && !!values.vehicleNumber.trim() && !plateFormatAsked && (
+              <Button type="button" variant="ghost" onClick={() => setPlateFormatAsked(true)}>Plate wrong / non-standard</Button>
             )}
-            {isPlateFormatRefusal(serverError) && !plateFormatOverridable(serverError) && <Note>{PLATE_FORMAT_OTHERS}</Note>}
+            {plateFormatAsked && !isIndianPlate(values.vehicleNumber) && (
+              <TextAreaField label="Reason for plate override" value={plateFormatReason} maxLength={300} rows={2}
+                onChange={(e) => { setPlateFormatReason(e.target.value); setPlateFormatError(undefined); }} error={plateFormatError}
+                hint={canOverrideOpenPlate(user) ? "Enter 10 to 300 characters. Saved in the audit log." : "Enter 10 to 300 characters. The Document Authority will see this request."} />
+            )}
             <TextField label="Arrival time" type="datetime-local" className="font-mono" value={values.arrivedAt} onChange={set('arrivedAt')} onBlur={blur('arrivedAt')} error={errors.arrivedAt} hint="Leave blank if not known." {...lockProps('arrivedAt')} />
             </>}
           </StepPanel>

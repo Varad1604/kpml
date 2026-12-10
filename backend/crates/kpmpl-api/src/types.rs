@@ -124,6 +124,10 @@ pub struct ReceivingVisit {
     #[serde(default)]
     #[sqlx(skip)]
     pub eligibility: ReceivingEligibility,
+    #[serde(default)]
+    pub plate_override: bool,
+    #[serde(default)]
+    pub plate_override_needs_review: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[sqlx(skip)]
     pub gate_duplicate_of: Option<String>,

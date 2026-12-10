@@ -82,6 +82,8 @@ export interface DataManGateEntry { docId: string; gateNo: string; vehicle: stri
 
 export interface ReceivingVisit {
   gateDuplicateOf?: string;
+  plateOverride?: boolean;
+  plateOverrideNeedsReview?: boolean;
   eligibility?: { qcAccepted: boolean; needsTare: boolean; readyExit: boolean; needsGrn: boolean };
   latestQcRevision?: Pick<QcRevision, 'revision' | 'state'> | null;
   dataMan?: DataManPrefill;

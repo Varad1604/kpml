@@ -9,11 +9,12 @@ import { toneClasses, type UiTone } from '../ui/tone';
 import { stageLabel, truckStage, truckTone, type Actor } from './truckStage';
 import { cn } from '../ui/cn';
 import { isGrnBeforeQc, GRN_BEFORE_QC_LABEL } from '../../domain/grnBeforeQc';
+import { normalizePlate } from '../../domain/plate';
 import { dataQualityWarnings, displayValue } from '../../domain/dataQuality';
 
 /** Vehicle number in a number-plate frame. */
 export function NumberPlate({ value, className }: { value: string; className?: string }) {
-  const plate = displayValue(value);
+  const plate = displayValue(normalizePlate(value));
   // U9: a very long value is cut with an ellipsis instead of pushing the card off-screen.
   // Round 6.2: .plate is a flex box, so the ellipsis sits on an inner span with a width cap.
   return <span className={cn('plate max-w-full min-w-0 text-[17px]', className)} title={plate}>{' '}<span className="min-w-0 max-w-[16rem] truncate">{plate}</span></span>;
@@ -56,6 +57,7 @@ export function TruckCard({ v, to, actors, chip, action, extra }: {
           <span className="inline-flex items-center gap-1"><Clock aria-hidden size={15} strokeWidth={1.75} />{v.arrivedAt ? when(v.arrivedAt) : 'Arrival not recorded'}</span>
         </p>
         {qualityWarnings.length > 0 && <p className="text-[14px] font-medium text-problem">DataMan data needs review</p>}
+        {v.plateOverride && <StatusChip tone="waiting" size="sm">{v.plateOverrideNeedsReview ? 'Plate override ? review needed' : 'Plate override'}</StatusChip>}
         {extra}
       </div>
       <div className="flex flex-wrap items-center gap-3 lg:justify-end">

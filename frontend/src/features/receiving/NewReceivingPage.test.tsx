@@ -21,7 +21,7 @@ async function openLoadStep() {
   window.scrollTo = vi.fn();
   render(<RouterProvider router={createMemoryRouter([{ path: '/', element: <NewReceivingPage /> }])} />);
   fireEvent.change(screen.getByLabelText(/Gate Entry No/), { target: { value: 'QA-R63-GE' } });
-  fireEvent.change(screen.getByLabelText(/Vehicle No/), { target: { value: 'QA-R63-TRUCK' } });
+  fireEvent.change(screen.getByLabelText(/Vehicle No/), { target: { value: 'MH04HD8701' } });
   expect(screen.getByRole('link', { name: 'Cancel' })).toBeTruthy();
   fireEvent.click(screen.getByText('Next'));
   return screen.findByRole('combobox', { name: /^Material/ });
@@ -82,13 +82,13 @@ it('keeps Step 1 edits when returning from the Load step', async () => {
   render(<RouterProvider router={createMemoryRouter([{ path: '/', element: <NewReceivingPage /> }])} />);
   const gate = screen.getByLabelText(/Gate Entry No/);
   fireEvent.change(gate, { target: { value: 'QA-R64-back-gate' } });
-  fireEvent.change(screen.getByLabelText(/Vehicle No/), { target: { value: 'QA-R64-BACK' } });
+  fireEvent.change(screen.getByLabelText(/Vehicle No/), { target: { value: 'MH04HD8702' } });
   fireEvent.click(screen.getByText('Next'));
   await screen.findByRole('combobox', { name: /^Material/ });
   fireEvent.click(screen.getByRole('button', { name: /^Back$/ }));
 
   expect((screen.getByLabelText(/Gate Entry No/) as HTMLInputElement).value).toBe('QA-R64-back-gate');
-  expect((screen.getByLabelText(/Vehicle No/) as HTMLInputElement).value).toBe('QA-R64-BACK');
+  expect((screen.getByLabelText(/Vehicle No/) as HTMLInputElement).value).toBe('MH04HD8702');
 });
 
 it('offers a user-scoped receiving draft after the page is reopened', async () => {
@@ -98,7 +98,7 @@ it('offers a user-scoped receiving draft after the page is reopened', async () =
   const first = router();
   render(<RouterProvider router={first} />);
   fireEvent.change(screen.getByLabelText(/Gate Entry No/), { target: { value: 'QA-R64-draft-gate' } });
-  fireEvent.change(screen.getByLabelText(/Vehicle No/), { target: { value: 'QA-R64-DRAFT' } });
+  fireEvent.change(screen.getByLabelText(/Vehicle No/), { target: { value: 'MH04HD8703' } });
   fireEvent.click(screen.getByText('Next'));
   const supplier = await screen.findByRole('combobox', { name: /^Supplier/ });
   fireEvent.change(supplier, { target: { value: 'QA-R63-Supplier-0' } });
@@ -127,7 +127,7 @@ it('allows arrival times within 10 minutes of the current time', async () => {
   window.scrollTo = vi.fn();
   render(<RouterProvider router={createMemoryRouter([{ path: '/', element: <NewReceivingPage /> }])} />);
   fireEvent.change(screen.getByLabelText(/Gate Entry No/), { target: { value: 'QA-R64-arrival-skew-ok' } });
-  fireEvent.change(screen.getByLabelText(/Vehicle No/), { target: { value: 'QA-R64-TRUCK' } });
+  fireEvent.change(screen.getByLabelText(/Vehicle No/), { target: { value: 'MH04HD8704' } });
   fireEvent.change(screen.getByLabelText(/Arrival time/), {
     target: { value: localDateTimeInput(new Date(Date.now() + 9 * 60_000)) },
   });
@@ -140,7 +140,7 @@ it('rejects arrival times more than 10 minutes in the future', async () => {
   window.scrollTo = vi.fn();
   render(<RouterProvider router={createMemoryRouter([{ path: '/', element: <NewReceivingPage /> }])} />);
   fireEvent.change(screen.getByLabelText(/Gate Entry No/), { target: { value: 'QA-R64-arrival-skew-over' } });
-  fireEvent.change(screen.getByLabelText(/Vehicle No/), { target: { value: 'QA-R64-TRUCK' } });
+  fireEvent.change(screen.getByLabelText(/Vehicle No/), { target: { value: 'MH04HD8704' } });
   fireEvent.change(screen.getByLabelText(/Arrival time/), {
     target: { value: localDateTimeInput(new Date(Date.now() + 11 * 60_000)) },
   });
@@ -171,7 +171,7 @@ it('selects from a large approved master and completes every wizard step', async
 
 it('informs the gate and still saves a confirmed DataMan truck with an unapproved load', async () => {
   const { api } = await import('../../api');
-  const entry = { docId: 'QA-R64-confirmed', vehicle: 'QA-R64-TRUCK', supplier: suppliers[0], material: 'OCC', gateConfirmed: false };
+  const entry = { docId: 'QA-R64-confirmed', vehicle: 'MH04HD8704', supplier: suppliers[0], material: 'OCC', gateConfirmed: false };
   Object.assign(api, {
     listDataManGateEntries: async () => [entry],
     getGatePrefill: async () => ({ entry, material: 'QA-R64-unreviewed', weighment: { gross: '12000' } }),

@@ -6,7 +6,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { NewReceivingPage } from './NewReceivingPage';
 import { SERVER_CODE_ALIASES } from '../../api/http/httpAdapter';
-import { PLATE_FORMAT_HINT, isPlateFormatRefusal, plateFormatOverridable } from '../../domain/plate';
+import { PLATE_FORMAT_HINT, isIndianPlate, normalizePlate, isPlateFormatRefusal, plateFormatOverridable } from '../../domain/plate';
 import { ApiError } from '../../api/errors';
 
 const auth = vi.hoisted(() => ({ roles: ['gate'] as string[] }));
@@ -50,37 +50,42 @@ async function goToConfirm() {
   fireEvent.click(screen.getByText('Save and send to QC'));
 }
 
-async function submitOddPlate() {
+function openTruck(plate: string) {
   window.scrollTo = vi.fn();
   render(<RouterProvider router={createMemoryRouter([{ path: '/', element: <NewReceivingPage /> }])} />);
   expect(screen.getByText(PLATE_FORMAT_HINT)).toBeTruthy();
-  fireEvent.change(screen.getByLabelText(/Gate Entry No/), { target: { value: 'QA-R10-1' } });
-  fireEvent.change(screen.getByLabelText(/Vehicle No/), { target: { value: 'MH2OQA3657X' } });
-  await goToConfirm();
-  return screen.findByText(FIELD);
+  fireEvent.change(screen.getByLabelText(/Gate Entry No/), { target: { value: 'QA-R11-3' } });
+  fireEvent.change(screen.getByLabelText(/Vehicle No/), { target: { value: plate } });
 }
 
-it('shows the format error with an example and no override to a gate operator', async () => {
+it.each(['abc12', '', '123', 'MH04'])('blocks %j on the Truck step', (plate) => {
   auth.roles = ['gate'];
-  await submitOddPlate();
-  expect(screen.getByText(/ask the Gate Operator \+ Document Authority/)).toBeTruthy();
-  expect(screen.queryByLabelText(/Reason to accept this vehicle number/)).toBeNull();
-  expect(calls).toHaveLength(1);
-  expect(calls[0]?.plateFormatOverrideReason).toBeUndefined();
+  openTruck(plate);
+  fireEvent.click(screen.getByText('Next'));
+  expect(screen.queryByRole('combobox', { name: /^Material/ })).toBeNull();
+  expect(calls).toHaveLength(0);
 });
 
-it('lets a supervisor accept an odd plate with a reason of at least 10 characters', async () => {
-  auth.roles = ['gate_doc_authority'];
-  await submitOddPlate();
-  fireEvent.change(screen.getByLabelText(/Reason to accept this vehicle number/), { target: { value: 'short' } });
-  await goToConfirm();
-  expect(await screen.findByText(/at least 10 characters\)\./)).toBeTruthy();
-  expect(calls).toHaveLength(1);
-  fireEvent.change(screen.getByLabelText(/Reason to accept this vehicle number/), { target: { value: 'Army convoy truck, plate as issued' } });
+it('normalizes Indian and BH plates', () => {
+  expect(normalizePlate('mh-04-hd-8763')).toBe('MH04HD8763');
+  expect(isIndianPlate('MH04HD8763')).toBe(true);
+  expect(isIndianPlate('22BH1234AA')).toBe(true);
+});
+
+it.each(['gate', 'gate_doc_authority'])('requires an explicit override and a reason for %s', async (role) => {
+  auth.roles = [role];
+  openTruck('ARMY 42');
+  fireEvent.click(screen.getByText('Next'));
+  expect(calls).toHaveLength(0);
+  fireEvent.click(screen.getByText('Plate wrong / non-standard'));
+  fireEvent.change(screen.getByLabelText(/Reason for plate override/), { target: { value: 'short' } });
+  fireEvent.click(screen.getByText('Next'));
+  expect(screen.getByText('Enter a reason of 10 to 300 characters.')).toBeTruthy();
+  fireEvent.change(screen.getByLabelText(/Reason for plate override/), { target: { value: 'Army convoy truck, plate as issued' } });
   await goToConfirm();
   expect(await screen.findByText('Saved and sent to QC')).toBeTruthy();
-  expect(calls[1]?.plateFormatOverrideReason).toBe('Army convoy truck, plate as issued');
-  expect(calls[1]?.vehicleNumber).toBe('MH2OQA3657X');
+  expect(calls[0]?.plateFormatOverrideReason).toBe('Army convoy truck, plate as issued');
+  expect(calls[0]?.vehicleNumber).toBe('ARMY42');
 });
 
 it('maps the server code onto a field error and reads the override flag', () => {

@@ -76,7 +76,7 @@ async fn correct(server: &TestServer, pool: &PgPool, cookie: &str, id: Uuid, pla
 fn assert_format_refusal(response: &TestResponse, can_override: bool, what: &str) {
     response.assert_status(StatusCode::UNPROCESSABLE_ENTITY);
     let body = response.json::<Value>();
-    assert_eq!(body["error"]["code"], "VEHICLE_NUMBER_FORMAT", "{what}: {body}");
+    assert_eq!(body["error"]["code"], "INVALID_PLATE", "{what}: {body}");
     let field = body["error"]["fields"]["vehicleNumber"].as_str().unwrap_or_default();
     assert!(field.contains("MH20AB1234") && field.contains("22BH1234AB"), "{what}: example in the field message: {body}");
     assert_eq!(body["error"]["meta"]["canOverride"], can_override, "{what}");
@@ -93,28 +93,28 @@ async fn r10_1_new_entry_plate_format(pool: PgPool) -> Result<(), Box<dyn std::e
     let supervisor = login_as(&server, &pool, "qa-r10-plate-sup", "gate_doc_authority").await?;
 
     // The tester's examples (and the MH2OQA3657X variant with the extra X) are refused.
-    for (n, plate) in ["ABC", "1234", "MH2OQA3657X", "MH 20 QA 36571", "MH20QA36571", "XX20AB1234", "MH20ABCD1234", "22BH1234"].iter().enumerate() {
+    for (n, plate) in ["abc12", "123", "MH04", "ABC", "1234", "MH2OQA3657X", "MH 20 QA 36571", "MH20QA36571", "XX20AB1234", "MH20ABCD1234", "22BH1234"].iter().enumerate() {
         let gate_ref = format!("QA-R10-BAD-{n}");
-        assert_format_refusal(&create(&server, &gate, &gate_ref, plate, None).await, false, plate);
+        assert_format_refusal(&create(&server, &gate, &gate_ref, plate, None).await, true, plate);
         assert_format_refusal(&create(&server, &supervisor, &gate_ref, plate, None).await, true, plate);
         let saved: i64 = sqlx::query_scalar("SELECT count(*) FROM receiving_visits WHERE official_gate_entry_ref=$1").bind(&gate_ref).fetch_one(&pool).await?;
         assert_eq!(saved, 0, "{plate:?} must not be saved");
     }
 
     // Standard and BH-series plates are accepted; the display value is kept as typed.
-    for (n, plate) in ["MH20AB1234", "mh 20 ab 1235", "MH-20-A-1236", "MH2OQA3657", "KA05MNP0009", "TG09AB1234", "22BH1234AB", "22 BH 1235 A"].iter().enumerate() {
+    for (n, plate) in ["MH20AB1234", "mh-04-hd-8763", "22BH1234AA", "mh 20 ab 1235", "MH-20-A-1236", "MH2OQA3657", "KA05MNP0009", "TG09AB1234", "22BH1234AB", "22 BH 1235 A"].iter().enumerate() {
         let ok = create(&server, &gate, &format!("QA-R10-OK-{n}"), plate, None).await;
         ok.assert_status(StatusCode::CREATED);
-        assert_eq!(ok.json::<Value>()["data"]["vehicleNumber"], *plate);
+        assert_eq!(ok.json::<Value>()["data"]["vehicleNumber"], kpmpl_domain::plate_key(plate));
     }
     // S7-1 is unchanged: the O-for-0 variant of an open plate is still a duplicate (409).
     create(&server, &gate, "QA-R10-DUP", "MH2OAB1234", None).await.assert_status(StatusCode::CONFLICT);
 
     // Override: other roles 403, short reason 422, a 10-300 character reason saves and is audited.
     let army = "QA-R10 ARMY 01";
-    let gate_try = create(&server, &gate, "QA-R10-ODD-G", army, Some("Army convoy truck, plate as issued")).await;
-    gate_try.assert_status(StatusCode::FORBIDDEN);
-    assert_eq!(gate_try.json::<Value>()["error"]["code"], "FORBIDDEN");
+    let gate_try = create(&server, &gate, "QA-R10-ODD-G", "ARMY 02", Some("Army convoy truck, plate as issued")).await;
+    gate_try.assert_status(StatusCode::CREATED);
+    assert_eq!(gate_try.json::<Value>()["data"]["plateOverrideNeedsReview"], true);
     let short = create(&server, &supervisor, "QA-R10-ODD-S", army, Some("too short")).await;
     short.assert_status(StatusCode::UNPROCESSABLE_ENTITY);
     assert!(short.json::<Value>()["error"]["fields"]["plateFormatOverrideReason"].is_string());
@@ -122,7 +122,7 @@ async fn r10_1_new_entry_plate_format(pool: PgPool) -> Result<(), Box<dyn std::e
     create(&server, &supervisor, "QA-R10-ODD-S", army, Some(&long)).await.assert_status(StatusCode::UNPROCESSABLE_ENTITY);
     let allowed = create(&server, &supervisor, "QA-R10-ODD-S", army, Some("Army convoy truck, plate as issued")).await;
     allowed.assert_status(StatusCode::CREATED);
-    assert_eq!(allowed.json::<Value>()["data"]["vehicleNumber"], army);
+    assert_eq!(allowed.json::<Value>()["data"]["vehicleNumber"], kpmpl_domain::plate_key(army));
     let id = allowed.json::<Value>()["data"]["id"].as_str().unwrap_or_default().to_string();
     let audited: i64 = sqlx::query_scalar("SELECT count(*) FROM audit_events WHERE action='receiving.plate_format_override'
         AND resource_id=$1 AND new_state LIKE '%Army convoy truck, plate as issued%' AND user_id IS NOT NULL")
@@ -134,7 +134,7 @@ async fn r10_1_new_entry_plate_format(pool: PgPool) -> Result<(), Box<dyn std::e
     // A valid plate with a reason sent anyway is not an override (nothing logged).
     create(&server, &supervisor, "QA-R10-OK-R", "MH20AB4321", Some("Reason not needed here")).await.assert_status(StatusCode::CREATED);
     let extra: i64 = sqlx::query_scalar("SELECT count(*) FROM audit_events WHERE action='receiving.plate_format_override'").fetch_one(&pool).await?;
-    assert_eq!(extra, 1);
+    assert_eq!(extra, 2);
     let _ = tokio::fs::remove_dir_all(root).await;
     Ok(())
 }

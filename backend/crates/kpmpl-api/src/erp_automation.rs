@@ -675,7 +675,7 @@ impl ErpAutomation {
         now: DateTime<Utc>,
     ) -> Result<bool, String> {
         let doc_id: String = field(row, "doc_id")?;
-        let vehicle: String = field(row, "vehicle_number")?;
+        let vehicle: String = kpmpl_domain::plate_key(&field(row, "vehicle_number")?);
         let supplier: String = field(row, "supplier_name")?;
         let material: String = field(row, "material_name")?;
         let challan_ref: Option<String> = opt_field(row, "challan_ref");

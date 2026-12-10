@@ -1306,8 +1306,6 @@ pub async fn create_visit(
         Err(error) => return err(error),
     };
     let checked_from_dataman = checked.is_some();
-    // R10-1: true when the plate saved is the one typed at the gate (U11 override of DataMan's).
-    let mut typed_over_dataman = false;
     let mut dataman_supplier_original = None;
     {
         if let Some(dm) = checked {
@@ -1322,7 +1320,6 @@ pub async fn create_visit(
                     Err(message) => return err(accounting_field_error("vehicleOverrideReason", &message)),
                 },
             };
-            typed_over_dataman = plate_override;
             if !plate_override {
                 if let Some(v) = text(&dm["entry"]["vehicle"]) { input.vehicle_number = v; }
             }
@@ -1337,12 +1334,14 @@ pub async fn create_visit(
             if input.notes.is_none() { input.notes = text(&dm["entry"]["remark"]); }
         }
     }
-    let vehicle = input.vehicle_number.trim();
-    if !valid_gate_text(vehicle, 32)
-        || !vehicle.bytes().all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b' ' | b'-' | b'/'))
+    let raw_vehicle = input.vehicle_number.trim();
+    let normalized_vehicle = kpmpl_domain::plate_key(raw_vehicle);
+    let vehicle = normalized_vehicle.as_str();
+    if !valid_gate_text(raw_vehicle, 32)
+        || !raw_vehicle.bytes().all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b' ' | b'-' | b'/'))
         || !vehicle.bytes().any(|ch| ch.is_ascii_alphanumeric())
     {
-        return err(accounting_field_error("vehicleNumber", "Enter a valid vehicle number of up to 32 characters."));
+        return err(ApiError::new("INVALID_PLATE", PLATE_FORMAT_MESSAGE, 422).with_fields(HashMap::from([("vehicleNumber".into(), PLATE_FORMAT_MESSAGE.into())])));
     }
     for (field, value) in [
         ("supplierDisplayName", &input.supplier_display_name),
@@ -1402,13 +1401,9 @@ pub async fn create_visit(
     // Round 10 R10-1: a typed plate (manual entry, or a DataMan plate corrected at the gate)
     // must be in an Indian format unless a supervisor accepts it with a reason. A plate read
     // from DataMan is saved as DataMan holds it.
-    let plate_format_override = if !from_dataman || typed_over_dataman {
-        match check_plate_format(&user, vehicle, input.plate_format_override_reason.as_deref()) {
-            Ok(used) => used,
-            Err(error) => return err(error),
-        }
-    } else {
-        None
+    let plate_format_override = match check_plate_format(&user, vehicle, input.plate_format_override_reason.as_deref(), true) {
+        Ok(used) => used,
+        Err(error) => return err(error),
     };
     let now = chrono::Utc::now();
     let arrived_at = match input.arrived_at.as_deref() {
@@ -1538,7 +1533,9 @@ pub async fn create_visit(
             return err(accounting_database_error());
         }
     }
-    let Some(visit) = row_to_visit(&row) else { return err(accounting_database_error()) };
+    let Some(mut visit) = row_to_visit(&row) else { return err(accounting_database_error()) };
+    visit.plate_override = plate_format_override.is_some();
+    visit.plate_override_needs_review = visit.plate_override && !can_override_open_plate(&user);
     let Ok(body) = serde_json::to_string(&DataEnvelope { data: visit }) else { return err(accounting_database_error()) };
     if sqlx::query(
         "INSERT INTO idempotency_records (id, user_id, method, path, key, response_status, response_body, request_fingerprint)
@@ -1685,11 +1682,11 @@ const PLATE_FORMAT_MESSAGE: &str = "Enter the vehicle number in Indian format: s
 /// supervisor roles as the S7-1 duplicate override (`PLATE_OVERRIDE_ROLES`) may accept it with
 /// a reason of 10-300 characters. No reason -> 422; a reason from any other role -> 403.
 /// `Ok(Some(reason))` means the override was used and must be audit-logged.
-fn check_plate_format(user: &User, vehicle: &str, override_reason: Option<&str>) -> Result<Option<String>, ApiError> {
+fn check_plate_format(user: &User, vehicle: &str, override_reason: Option<&str>, allow_gate_request: bool) -> Result<Option<String>, ApiError> {
     if kpmpl_domain::indian_plate_format(vehicle).is_some() {
         return Ok(None);
     }
-    let can_override = can_override_open_plate(user);
+    let can_override = can_override_open_plate(user) || (allow_gate_request && user.roles().iter().any(|role| *role == "gate"));
     match override_reason.map(str::trim).filter(|reason| !reason.is_empty()) {
         Some(_) if !can_override => Err(ApiError::new(
             "FORBIDDEN",
@@ -1705,7 +1702,7 @@ fn check_plate_format(user: &User, vehicle: &str, override_reason: Option<&str>)
             } else {
                 " If the number really is different (army, temporary or foreign plate), ask the Gate Operator + Document Authority to accept it with a reason."
             };
-            Err(ApiError::new("VEHICLE_NUMBER_FORMAT", &format!("{PLATE_FORMAT_MESSAGE}{next}"), 422)
+            Err(ApiError::new("INVALID_PLATE", &format!("{PLATE_FORMAT_MESSAGE}{next}"), 422)
                 .with_fields(HashMap::from([("vehicleNumber".to_string(), PLATE_FORMAT_MESSAGE.to_string())]))
                 .with_meta(json!({
                     "canOverride": can_override,
@@ -1726,7 +1723,11 @@ async fn record_plate_format_override(
     vehicle: &str,
     reason: &str,
 ) -> Result<(), ApiError> {
-    let detail = format!("Vehicle number {vehicle} accepted although it is not in Indian format. Reason: {reason}");
+    let review = !can_override_open_plate(user);
+    sqlx::query("UPDATE receiving_visits SET plate_override=true, plate_override_needs_review=$2 WHERE id=$1")
+        .bind(visit_id).bind(review).execute(&mut *tx).await.map_err(|_| accounting_database_error())?;
+    let disposition = if review { "requested for Document Authority review" } else { "accepted by a supervisor" };
+    let detail = format!("Plate override: vehicle number {vehicle} {disposition}. Reason: {reason}");
     add_timeline_event_tx(&mut *tx, Some(&visit_id), None, &user.display_name, "plate_format_override", Some(&detail), "app")
         .await.map_err(|_| accounting_database_error())?;
     let new_state = json!({
@@ -1987,7 +1988,7 @@ pub async fn correct_visit(
     // stay editable.
     let stored_vehicle: String = row.try_get("vehicle_number").unwrap_or_default();
     let plate_format_override = if kpmpl_domain::plate_key(&stored_vehicle) != kpmpl_domain::plate_key(&input.vehicle_number) {
-        match check_plate_format(&user, &input.vehicle_number, input.plate_format_override_reason.as_deref()) {
+        match check_plate_format(&user, &input.vehicle_number, input.plate_format_override_reason.as_deref(), false) {
             Ok(used) => used,
             Err(error) => return err(error),
         }
@@ -2049,7 +2050,7 @@ pub async fn correct_visit(
         WHERE id = $10 AND version = $11
         "#,
     )
-    .bind(&input.vehicle_number)
+    .bind(if stored_vehicle == input.vehicle_number { stored_vehicle.clone() } else { kpmpl_domain::plate_key(&input.vehicle_number) })
     .bind(&input.supplier_display_name)
     .bind(&input.material_display_name)
     .bind(&input.challan_ref)
@@ -6632,6 +6633,8 @@ fn row_to_visit(r: &sqlx::postgres::PgRow) -> Option<ReceivingVisit> {
         && official_grn_ref.as_deref().is_some_and(|number| !number.trim().is_empty());
     let accepted = qc_accepted(&qc_status);
     Some(ReceivingVisit {
+        plate_override: r.try_get("plate_override").unwrap_or(false),
+        plate_override_needs_review: r.try_get("plate_override_needs_review").unwrap_or(false),
         gate_duplicate_of: r.try_get::<Option<Uuid>, _>("gate_duplicate_of").ok().flatten().map(|id| id.to_string()),
         eligibility: ReceivingEligibility {
             qc_accepted: accepted,
