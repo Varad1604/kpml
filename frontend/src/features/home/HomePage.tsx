@@ -32,6 +32,9 @@ async function loadCounts(user: User, need: Set<CountKey>): Promise<Partial<Reco
       out.qcDecide = counts.submitted ?? 0;
     }));
   }
+  if (need.has('grnExceptions') && can(user, 'grn.exception.view') && api.listGrnQcExceptions) {
+    jobs.push(api.listGrnQcExceptions(false).then((rows) => { out.grnExceptions = rows.length; }));
+  }
   if (['docsPrep', 'docsSend', 'docsFix'].some((k) => need.has(k as CountKey)) && can(user, 'docs.prepare')) {
     jobs.push(api.listPackages('gate').then((ps) => {
       out.docsPrep = ps.filter((p) => p.status === 'draft').length; // F-28: same set as the card's tab

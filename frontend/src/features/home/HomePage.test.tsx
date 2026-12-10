@@ -4,9 +4,9 @@ import { cleanup, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { user } from '../../test/fixtures081';
 
-const mocks = vi.hoisted(() => ({ qcPage: vi.fn(), getVisitCounts: vi.fn() }));
+const mocks = vi.hoisted(() => ({ qcPage: vi.fn(), getVisitCounts: vi.fn(), listGrnQcExceptions: vi.fn() }));
 const auth = vi.hoisted(() => ({ current: null as ReturnType<typeof user> | null }));
-vi.mock('../../api', () => ({ api: { qcPage: mocks.qcPage, getVisitCounts: mocks.getVisitCounts } }));
+vi.mock('../../api', () => ({ api: mocks }));
 vi.mock('../../auth/AuthContext', () => ({ useAuth: () => ({ user: auth.current }) }));
 vi.mock('../dataman/DataManBits', () => ({ useAutoRefresh: () => undefined }));
 
@@ -41,6 +41,16 @@ it('matches the Pending tab count for QC work', async () => {
   render(<MemoryRouter><HomePage /></MemoryRouter>);
 
   expect(await screen.findByText('3 waiting')).toBeTruthy();
+});
+
+it('shows the manager counts from the pending QC tab and current exception queue', async () => {
+  auth.current = user(['qc_manager']);
+  mocks.qcPage.mockResolvedValue({ counts: { pending: 7, submitted: 2 } });
+  mocks.listGrnQcExceptions.mockResolvedValue([{}, {}, {}]);
+  render(<MemoryRouter><HomePage /></MemoryRouter>);
+  expect(await screen.findByText('7 waiting')).toBeTruthy();
+  expect(await screen.findByText('3 current')).toBeTruthy();
+  expect(mocks.listGrnQcExceptions).toHaveBeenCalledWith(false);
 });
 
 it('reserves visible count badges on the first Home render while counts load', () => {

@@ -3,6 +3,10 @@ import { buildTracker, formatDuration, journeyFromPackage } from './journey';
 import { pkg, visit } from '../test/fixtures081';
 
 describe('truck tracker (v0.8.1)', () => {
+  it('labels submitted readings as awaiting a QC decision', () => {
+    const tracker = buildTracker([visit({ qcStatus: 'submitted', exitStatus: 'on_premises', grnStatus: 'not_recorded' })], null);
+    expect(tracker.stages[1]).toMatchObject({ state: 'current', label: { en: 'Awaiting QC decision' } });
+  });
   it('always has the nine stages in order', () => {
     const t = buildTracker([visit()], journeyFromPackage(pkg()));
     expect(t.stages.map((s) => s.key)).toEqual(['gate', 'qc', 'exit', 'grn', 'docs', 'ho', 'accountant', 'head', 'posted']);

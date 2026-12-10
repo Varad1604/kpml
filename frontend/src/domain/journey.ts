@@ -123,7 +123,8 @@ export function buildTracker(visits: ReceivingVisit[], journey: PackageJourney |
 
   const raw: Raw[] = [
     { key: 'gate', label: L.stageGate, done: !!first, at: first?.createdAt ?? null, by: first?.createdBy ?? null, returns: [] },
-    { key: 'qc', label: L.stageQc, done: all((v) => QC_DONE.includes(v.qcStatus)), at: allAt((v) => v.qcDecidedAt), by: names(...vs.map((v) => v.qcDecidedBy)), returns: qcReturns },
+    { key: 'qc', label: vs.some((v) => v.qcStatus === 'submitted') ? L.stageQcAwaitingDecision : L.stageQc,
+      done: all((v) => QC_DONE.includes(v.qcStatus)), at: allAt((v) => v.qcDecidedAt), by: names(...vs.map((v) => v.qcDecidedBy)), returns: qcReturns },
     { key: 'exit', label: L.stageExit, done: all((v) => v.exitStatus === 'exited'), at: allAt((v) => v.physicalExitAt), by: names(...vs.map((v) => v.exitRecordedBy)), returns: [] },
     { key: 'grn', label: L.stageGrn, done: all((v) => v.grnStatus === 'reference_recorded'), at: allAt((v) => v.grnRecordedAt), by: names(...vs.map((v) => v.grnRecordedBy)), returns: [] },
     { key: 'docs', label: L.stageDocs, hint: L.stageDocsHint, done: rank >= 1 && !!j?.plantHeadApprovedAt,

@@ -8,7 +8,7 @@ import type { RoleCode, User } from '../../domain/types';
 
 /** F-30 (v0.8.5): the Home card table and its capability filter, outside the component file. */
 export type CountKey =
-  | 'today' | 'needsTare' | 'readyExit' | 'grnPending' | 'qcWaiting' | 'qcDecide'
+  | 'today' | 'needsTare' | 'readyExit' | 'grnPending' | 'qcWaiting' | 'qcDecide' | 'grnExceptions'
   | 'docsPrep' | 'docsSend' | 'docsFix' | 'hoCases' | 'erpPending' | 'activeUsers' | 'onPremises'
   | 'acctNew' | 'acctMine' | 'acctHead' | 'acctPost';
 
@@ -74,7 +74,15 @@ const cardsByRole: Record<RoleCode, { main: HomeCard[]; more: HomeCard[] }> = {
     ],
   },
   qc_reviewer: reviewerCards,
-  qc_manager: reviewerCards,
+  qc_manager: {
+    ...reviewerCards,
+    main: [
+      ...reviewerCards.main,
+      { id: 'qcq', title: 'Trucks waiting for QC', desc: 'View trucks waiting for a sample.', to: '/qc', icon: FlaskConical, count: 'qcWaiting', countText: waiting },
+      { id: 'grn-exceptions', title: 'GRN before QC exceptions', desc: 'View current truck exceptions.', to: '/receiving/grn-qc-exceptions', icon: Receipt,
+        cap: 'grn.exception.view', count: 'grnExceptions', countText: (n) => `${n} current` },
+    ],
+  },
   plant_head: reviewerCards,
   gate_doc: {
     main: [

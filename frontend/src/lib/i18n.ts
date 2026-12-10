@@ -10,6 +10,7 @@ export const L = {
   // Truck tracker (9 stages, gate entry → bill posted).
   stageGate: { en: 'Gate entry done', mr: 'गेट नोंद पूर्ण' },
   stageQc: { en: 'QC done', mr: 'QC पूर्ण' },
+  stageQcAwaitingDecision: { en: 'Awaiting QC decision', mr: 'QC निर्णय बाकी' },
   stageExit: { en: 'Empty weight / Exit done', mr: 'रिकामे वजन / बाहेर पूर्ण' },
   stageGrn: { en: 'GRN done', mr: 'GRN पूर्ण' },
   stageDocs: { en: 'Documentation done', mr: 'कागदपत्रे पूर्ण' },
