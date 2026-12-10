@@ -293,52 +293,35 @@ impl ErpRepo {
         self.config.is_some()
     }
 
-    /// Open a Tiberius client connection with a 3s TCP timeout per attempt,
-    /// retrying up to 3 times with exponential backoff.
-    /// Distinguishes timeout vs. unavailable vs. other errors.
-    /// Temporary failures are retried so they never permanently disable ERP.
+    /// Open one bounded Tiberius connection attempt. Automatic sync retries are scheduled
+    /// by the background loop, so an authentication failure cannot cause a burst of logins.
     pub(crate) async fn connect(
         &self,
     ) -> Result<tiberius::Client<tokio_util::compat::Compat<tokio::net::TcpStream>>, ErpError> {
         let cfg = self.config.as_ref().ok_or(ErpError::NotConfigured)?;
         let addr = self.addr.as_deref().unwrap_or("127.0.0.1:1433");
 
-        let mut last_err: Option<ErpError> = None;
-        for attempt in 1..=3 {
-            let tcp = match tokio::time::timeout(
-                std::time::Duration::from_secs(3),
-                tokio::net::TcpStream::connect(addr),
-            )
-            .await
-            {
-                Ok(Ok(tcp)) => tcp,
-                Ok(Err(_)) => {
-                    last_err = Some(ErpError::Unavailable);
-                    let _ =
-                        tokio::time::sleep(std::time::Duration::from_millis(500 * attempt as u64))
-                            .await;
-                    continue;
-                }
-                Err(_) => {
-                    last_err = Some(ErpError::Timeout);
-                    let _ =
-                        tokio::time::sleep(std::time::Duration::from_millis(500 * attempt as u64))
-                            .await;
-                    continue;
-                }
-            };
-            let tcp = TokioAsyncWriteCompatExt::compat_write(tcp);
-            match tiberius::Client::connect(cfg.as_ref().clone(), tcp).await {
-                Ok(client) => return Ok(client),
-                Err(_) => {
-                    last_err = Some(ErpError::Unavailable);
-                    let _ =
-                        tokio::time::sleep(std::time::Duration::from_millis(500 * attempt as u64))
-                            .await;
-                }
-            }
+        let tcp = match tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            tokio::net::TcpStream::connect(addr),
+        )
+        .await
+        {
+            Ok(Ok(tcp)) => tcp,
+            Ok(Err(_)) => return Err(ErpError::Unavailable),
+            Err(_) => return Err(ErpError::Timeout),
+        };
+        let tcp = TokioAsyncWriteCompatExt::compat_write(tcp);
+        match tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            tiberius::Client::connect(cfg.as_ref().clone(), tcp),
+        )
+        .await
+        {
+            Ok(Ok(client)) => Ok(client),
+            Ok(Err(_)) => Err(ErpError::Unavailable),
+            Err(_) => Err(ErpError::Timeout),
         }
-        Err(last_err.unwrap_or(ErpError::Unknown))
     }
 
     /// Helper: read a string column from a tiberius row (empty string on null).

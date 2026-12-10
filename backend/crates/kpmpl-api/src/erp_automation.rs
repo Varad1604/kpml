@@ -177,7 +177,14 @@ impl ErpAutomation {
                 _ = tokio::time::sleep(wait) => {}
                 _ = manual_rx.recv() => {
                     info!("Manual ERP sync triggered");
-                    self.run_sync_cycle(true, true).await;
+                    let manual_ok = self.run_sync_cycle(true, true).await;
+                    let manual_wait = if manual_ok {
+                        self.poll_interval_secs
+                    } else {
+                        FAILURE_BACKOFF_SECS
+                    };
+                    tokio::time::sleep(Duration::from_secs(manual_wait)).await;
+                    while manual_rx.try_recv().is_ok() {}
                 }
             }
         }
@@ -249,7 +256,7 @@ impl ErpAutomation {
                     continue;
                 }
             }
-            let mut gate_poll_succeeded = false;
+            let gate_poll_succeeded;
             match self.poll_table(table, full).await {
                 Ok(result) => {
                     any_read = true;
@@ -285,6 +292,7 @@ impl ErpAutomation {
                         new_cursor: None,
                     };
                     self.record_sync_log(&result).await;
+                    break;
                 }
             }
             if table.table_name == "GateInOut" {
@@ -299,6 +307,7 @@ impl ErpAutomation {
                     Err(error) => {
                         error!(%error, "DataMan receiving field refresh failed");
                         all_ok = false;
+                        break;
                     }
                 }
             } else if table.table_name == "GateInOut" && enrich {

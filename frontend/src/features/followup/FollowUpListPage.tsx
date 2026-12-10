@@ -7,7 +7,7 @@ import { Bi } from '../../components/ui/Bi';
 import { L } from '../../lib/i18n';
 import { listAllVisits, listRecentVisits, WORK_WINDOW_DAYS } from '../../api/listAll';
 import { useAsync } from '../../hooks/useAsync';
-import { canRecordExit, hasRecordedGrn, needsGrn, QC_ACCEPTED } from '../../domain/status';
+import { canRecordExit, hasRecordedGrn, needsGrn } from '../../domain/status';
 import { GRN_BEFORE_QC_LABEL, isGrnBeforeQc } from '../../domain/grnBeforeQc';
 import type { ReceivingVisit, VisitCounts, VisitListQuery } from '../../domain/types';
 import { ListCard, ListToolbar, PageHeader, TextButton } from '../../components/ui/Layout';
@@ -34,8 +34,8 @@ export const followUpTests: Record<Tab, (v: ReceivingVisit) => boolean> = {
 /** Grouping uses the three independent fields; nothing is merged into one status. */
 const tabs: { key: Tab; label: string; test: (v: ReceivingVisit) => boolean; empty: string }[] = [
   { key: 'needs_tare', label: 'Weigh empty truck', test: followUpTests.needs_tare, empty: 'No trucks waiting to be weighed right now.' },
-  { key: 'grn_pending', label: 'Official GRN pending', test: followUpTests.grn_pending, empty: 'No GRN pending.' },
   { key: 'ready_exit', label: 'Ready to leave', test: followUpTests.ready_exit, empty: 'No trucks waiting to leave right now.' },
+  { key: 'grn_pending', label: 'Official GRN pending', test: followUpTests.grn_pending, empty: 'No GRN pending.' },
   { key: 'completed', label: 'Done', test: followUpTests.completed, empty: 'Nothing completed yet.' },
 ];
 
@@ -43,7 +43,7 @@ const tabs: { key: Tab; label: string; test: (v: ReceivingVisit) => boolean; emp
 const serverQuery: Record<Tab, Omit<VisitListQuery, 'page' | 'pageSize' | 'sinceDays' | 'search'>> = {
   needs_tare: { exitStatus: 'on_premises' },
   ready_exit: { exitStatus: 'on_premises', qcStatus: ['accepted', 'accepted_with_deduction', 'rejected'] },
-  grn_pending: { qcStatus: [...QC_ACCEPTED] },
+  grn_pending: { grnStatus: 'official_pending' },
   completed: { exitStatus: 'exited' },
 };
 
@@ -74,7 +74,7 @@ export function FollowUpListPage() {
   // "work" they added up to thousands of trucks, so the lists keep to the last few days,
   // newest arrival first.
   const { state, reload } = useAsync(
-    () => (search ? listAllVisits(api, { ...serverQuery[tab], search }, 2) : listRecentVisits(api, serverQuery[tab])),
+    () => (search || tab === 'grn_pending' ? listAllVisits(api, { ...serverQuery[tab], search: search || undefined }, search ? 2 : undefined) : listRecentVisits(api, serverQuery[tab])),
     [tab, search],
   );
   const badges = useAsync(async (): Promise<Partial<Record<Tab, number>> | null> => {
@@ -102,7 +102,7 @@ export function FollowUpListPage() {
 
   return (
     <>
-      <PageHeader title="Tare / Exit / GRN" description="Tare may be recorded before QC. Exit stays blocked until QC makes a final decision and the required GRN is confirmed." />
+      <PageHeader title="Tare / Exit / GRN" description="Record tare, let the truck out after final QC and mill checks, then record the GRN for accepted loads." />
       <ListCard>
         <ListToolbar>
           <Tabs label="Follow-up step" active={tab} onSelect={(k) => setParams((p) => { p.set('tab', k); return p; })}

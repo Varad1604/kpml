@@ -155,17 +155,9 @@ async fn run(shutdown: impl std::future::Future<Output = ()> + Send + 'static) -
     info!("Database initialized");
     ensure_breakglass(&pool).await?;
 
-    // Build optional DataMan (Tiberius) read-only repo — config built at startup;
-// connection retries happen on each query via ErpRepo::connect(), so temporary
-// outages never permanently disable ERP reads.
-    let erp = match &dataman_url {
-        Some(url) => db::init_dataman(url).await,
-        None => None,
-    };
-    let erp_mode = match (dataman_url.is_some(), erp.is_some()) {
-        (true, true) => ErpMode::Hybrid,
-        _ => return Err("A live DataMan connection is required for integration startup".into()),
-    };
+        // Build the optional DataMan repo from configuration only. A DataMan connection
+        // failure must not prevent the local API from starting.
+    let (erp_mode, erp) = initialize_erp(dataman_url.as_deref());
     info!(
         "ERP mode = {:?} (dataman configured: {})",
         erp_mode,
@@ -273,6 +265,38 @@ async fn run(shutdown: impl std::future::Future<Output = ()> + Send + 'static) -
         .await?;
 
     Ok(())
+}
+
+fn initialize_erp(dataman_url: Option<&str>) -> (ErpMode, Option<erp::ErpRepo>) {
+    let erp = dataman_url.and_then(db::init_dataman);
+    let mode = match (dataman_url.is_some(), erp.is_some()) {
+        (true, true) => ErpMode::Hybrid,
+        (true, false) => ErpMode::ErpRead,
+        (false, _) => ErpMode::Local,
+    };
+    (mode, erp)
+}
+
+#[cfg(test)]
+mod startup_tests {
+    use super::*;
+
+    #[test]
+    fn invalid_dataman_credentials_do_not_abort_startup() {
+        let url = "mssql://pravahax_readonly:invalid@127.0.0.1:1/KAYGAONNew24?encrypt=true";
+        let (mode, erp) = initialize_erp(Some(url));
+
+        assert_eq!(mode, ErpMode::Hybrid);
+        assert!(erp.is_some_and(|repo| repo.is_configured()));
+    }
+
+    #[test]
+    fn missing_dataman_configuration_uses_local_mode() {
+        let (mode, erp) = initialize_erp(None);
+
+        assert_eq!(mode, ErpMode::Local);
+        assert!(erp.is_none());
+    }
 }
 
 /// Request logging middleware

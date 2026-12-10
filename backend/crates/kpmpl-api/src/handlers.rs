@@ -1273,9 +1273,14 @@ pub async fn create_visit(
         return err(crate::dataman_checks::lookalike_error("officialGateEntryRef"));
     }
     let existing_visit = sqlx::query_scalar::<_, Uuid>(
-        "SELECT id FROM receiving_visits WHERE official_gate_entry_ref = $1",
+        "SELECT v.id FROM receiving_visits v
+         WHERE v.official_gate_entry_ref = $1
+           AND (v.created_by <> 'erp_automation' OR NOT $2 OR v.exit_status <> 'on_premises'
+                OR EXISTS (SELECT 1 FROM timeline_events t WHERE t.visit_id = v.id
+                    AND t.action IN ('created', 'gate_confirmed') AND t.source = 'app'))",
     )
     .bind(&input.official_gate_entry_ref)
+    .bind(crate::dataman_checks::is_dataman_gate_ref(&input.official_gate_entry_ref))
     .fetch_optional(&state.pool)
     .await;
     match existing_visit {
@@ -1476,19 +1481,47 @@ pub async fn create_visit(
     let (row, action, detail) = match result {
         Ok(Some(row)) => (row, "created", None),
         Ok(None) => {
-            let existing_id = sqlx::query_scalar::<_, Uuid>(
-                "SELECT id FROM receiving_visits WHERE official_gate_entry_ref = $1",
+            let existing = sqlx::query("SELECT id, created_by, vehicle_number, exit_status FROM receiving_visits WHERE official_gate_entry_ref = $1 FOR UPDATE")
+                .bind(&input.official_gate_entry_ref).fetch_one(&mut *tx).await;
+            let Ok(existing) = existing else { return err(accounting_database_error()) };
+            let id: Uuid = existing.get("id");
+            // R4-G3: confirming a DataMan truck must be for the same vehicle, and only while it is still inside.
+            let plate = |v: &str| v.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_ascii_uppercase();
+            let imported_vehicle: String = existing.try_get::<Option<String>, _>("vehicle_number").ok().flatten().unwrap_or_default();
+            if existing.get::<String, _>("created_by") == "erp_automation" {
+                if !plate(&imported_vehicle).is_empty() && plate(&imported_vehicle) != plate(vehicle) {
+                    return err(ApiError::new("DUPLICATE_CANDIDATE",
+                        "This Gate Entry No. belongs to a different vehicle in DataMan. Check the number and try again.", 409)
+                        .with_meta(json!({ "existingId": id })));
+                }
+                if existing.get::<String, _>("exit_status") != "on_premises" {
+                    return err(ApiError::new("DUPLICATE_CANDIDATE", "This truck has already left. It cannot be gate-confirmed again.", 409)
+                        .with_meta(json!({ "existingId": id })));
+                }
+            }
+            let confirmed = sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS (SELECT 1 FROM timeline_events WHERE visit_id = $1 AND action IN ('created', 'gate_confirmed') AND source = 'app')",
+            ).bind(id).fetch_one(&mut *tx).await;
+            let Ok(confirmed) = confirmed else { return err(accounting_database_error()) };
+            if !from_dataman || existing.get::<String, _>("created_by") != "erp_automation" || confirmed {
+                return err(ApiError::new("DUPLICATE_CANDIDATE", "Possible duplicate: this Gate Entry No. already exists.", 409)
+                    .with_meta(json!({ "existingId": id })));
+            }
+            let updated = sqlx::query(
+                "UPDATE receiving_visits SET
+                    vehicle_number = $1, supplier_display_name = $2,
+                    material_display_name = CASE WHEN BTRIM(material_display_name) = '' THEN $3 ELSE material_display_name END,
+                    challan_ref = COALESCE(challan_ref, $4), po_ref = COALESCE(po_ref, $5),
+                    arrived_at = COALESCE(arrived_at, $6), gross_weight_value = COALESCE(gross_weight_value, $7),
+                    notes = COALESCE($8, CASE WHEN notes LIKE 'Auto-populated from DataMan%' THEN NULL ELSE notes END),
+                    updated_at = NOW(), version = version + 1
+                 WHERE id = $9 RETURNING *",
             )
-            .bind(&input.official_gate_entry_ref)
-            .fetch_optional(&mut *tx)
-            .await;
-            let Ok(Some(id)) = existing_id else { return err(accounting_database_error()) };
-            return err(ApiError::new(
-                "DUPLICATE_CANDIDATE",
-                "This Gate Entry No. already has a visit. Open the existing visit instead.",
-                409,
-            )
-            .with_meta(json!({ "existingId": id })));
+            .bind(vehicle).bind(input.supplier_display_name.trim()).bind(input.material_display_name.trim())
+            .bind(&input.challan_ref).bind(&input.po_ref).bind(arrived_at)
+            .bind(&gross).bind(&input.notes).bind(id).fetch_one(&mut *tx).await;
+            let Ok(updated) = updated else { return err(accounting_database_error()) };
+            (updated, "gate_confirmed", Some("Confirmed from DataMan gate entry; sent to QC"))
         }
         Err(error) => {
             tracing::error!(%error, "Gate entry could not be recorded");
@@ -2176,13 +2209,11 @@ const TARE_PENDING_PREDICATE: &str =
     "exit_status = 'on_premises' AND NULLIF(BTRIM(tare_weight_value), '') IS NULL";
 const EXIT_READY_PREDICATE: &str = "exit_status = 'on_premises'
     AND NULLIF(BTRIM(tare_weight_value), '') IS NOT NULL
-    AND (qc_status = 'rejected' OR (qc_status IN ('accepted', 'accepted_with_deduction')
-      AND (handwritten_grn_ref IS NOT NULL
-        OR (grn_status = 'reference_recorded' AND NULLIF(BTRIM(official_grn_ref), '') IS NOT NULL))))";
+    AND qc_status IN ('accepted', 'accepted_with_deduction', 'rejected')";
 const GRN_PENDING_PREDICATE: &str = "qc_status IN ('accepted', 'accepted_with_deduction')
     AND (grn_status IN ('not_recorded', 'handwritten_recorded')
       OR (grn_status = 'reference_recorded' AND NULLIF(BTRIM(official_grn_ref), '') IS NULL))
-    AND (exit_status = 'exited' OR NULLIF(BTRIM(tare_weight_value), '') IS NOT NULL)";
+    AND exit_status = 'exited'";
 const WORKLIST_DAYS: i64 = 7;
 
 fn ist_window_start(now: chrono::DateTime<chrono::Utc>, days: i64) -> chrono::DateTime<chrono::Utc> {
@@ -2223,7 +2254,7 @@ pub async fn visit_counts(
             COUNT(*) FILTER (WHERE COALESCE(arrived_at, created_at) >= $1) AS \"today\",
             COUNT(*) FILTER (WHERE {TARE_PENDING_PREDICATE}) AS needs_tare,
             COUNT(*) FILTER (WHERE {EXIT_READY_PREDICATE}) AS ready_exit,
-            COUNT(*) FILTER (WHERE {GRN_PENDING_PREDICATE}) AS grn_pending,
+            (SELECT COUNT(*) FROM receiving_visits WHERE {GRN_PENDING_PREDICATE}) AS grn_pending,
             COUNT(*) FILTER (WHERE exit_status = 'on_premises') AS on_premises,
             COUNT(*) FILTER (WHERE exit_status = 'exited' AND (qc_status = 'rejected'
                                OR (grn_status = 'reference_recorded' AND NULLIF(BTRIM(official_grn_ref), '') IS NOT NULL))) AS done
@@ -2467,13 +2498,6 @@ pub async fn record_exit(
     let qc_status = visit.get::<String, _>("qc_status");
     if !matches!(qc_status.as_str(), "accepted" | "accepted_with_deduction" | "rejected") {
         return err(gate_rule("A final QC decision is required before exit."));
-    }
-    let grn_ref: Option<String> = visit.get("official_grn_ref");
-    let official_grn = visit.get::<String, _>("grn_status") == "reference_recorded"
-        && grn_ref.as_deref().is_some_and(|value| !value.trim().is_empty());
-    let handwritten_grn: Option<String> = visit.get("handwritten_grn_ref");
-    if qc_status != "rejected" && !official_grn && handwritten_grn.is_none() {
-        return err(gate_rule("Record the GRN before letting an accepted truck leave."));
     }
     let tare: Option<String> = visit.get("tare_weight_value");
     if !tare.as_deref().is_some_and(|value| kg_weight(value).is_ok()) {
@@ -3510,9 +3534,8 @@ pub async fn get_overview(
         .bind(worklist_start).fetch_one(&state.pool).await.unwrap_or(0);
     let exited_today: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM receiving_visits WHERE exit_status = 'exited' AND DATE(physical_exit_at) = CURRENT_DATE").fetch_one(&state.pool).await.unwrap_or(0);
     let grn_pending: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM receiving_visits
-        WHERE {GRN_PENDING_PREDICATE}
-          AND COALESCE(arrived_at, created_at) >= $1"))
-        .bind(worklist_start).fetch_one(&state.pool).await.unwrap_or(0);
+        WHERE {GRN_PENDING_PREDICATE}"))
+        .fetch_one(&state.pool).await.unwrap_or(0);
 
     let draft: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM document_packages WHERE status = 'draft'").fetch_one(&state.pool).await.unwrap_or(0);
     let with_ho: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM document_packages WHERE status IN ('submitted_to_ho', 'under_ho_review')").fetch_one(&state.pool).await.unwrap_or(0);
@@ -3541,9 +3564,7 @@ pub async fn get_overview(
         .collect();
     let grn_pending_list = sqlx::query(&format!("SELECT * FROM receiving_visits
         WHERE {GRN_PENDING_PREDICATE}
-          AND COALESCE(arrived_at, created_at) >= $1
         ORDER BY COALESCE(arrived_at, created_at) ASC LIMIT 5"))
-        .bind(worklist_start)
         .fetch_all(&state.pool)
         .await
         .unwrap_or_default()
@@ -6380,6 +6401,14 @@ fn health_status(database_ok: bool, scanner: &str, document_store_ok: bool, data
     }
 }
 
+fn dataman_health_status(cycle_status: Option<&str>) -> &'static str {
+    if cycle_status == Some("ok") {
+        "ok"
+    } else {
+        "degraded"
+    }
+}
+
 /// GET /api/v1/health (R3-L4): no sign-in, no secrets. 200 when the database,
 /// the document store and the virus scanner (incl. its EICAR self-test) are
 /// all fine, 503 otherwise, so an uptime monitor can alert on it.
@@ -6394,7 +6423,7 @@ pub async fn health(State(state): State<Arc<AppState>>) -> Response {
     let cycle = sqlx::query_as::<_, (String, chrono::DateTime<chrono::Utc>)>(
         "SELECT status, completed_at FROM dataman_cycle_health WHERE singleton"
     ).fetch_optional(&state.pool).await.ok().flatten();
-    let dataman = cycle.as_ref().map_or("down", |(status, _)| status.as_str());
+    let dataman = dataman_health_status(cycle.as_ref().map(|(status, _)| status.as_str()));
     let status = health_status(db, scanner, docs, dataman);
     let body = json!({
         "dataman": dataman,
@@ -6415,7 +6444,7 @@ pub async fn health(State(state): State<Arc<AppState>>) -> Response {
 
 #[cfg(test)]
 mod health_status_tests {
-    use super::health_status;
+    use super::{dataman_health_status, health_status};
 
     #[test]
     fn reports_degraded_when_any_health_dependency_is_unhealthy() {
@@ -6425,6 +6454,15 @@ mod health_status_tests {
         assert_eq!(health_status(false, "ok", true, "ok"), "degraded");
         assert_eq!(health_status(true, "not_detecting", true, "ok"), "degraded");
         assert_eq!(health_status(true, "ok", false, "ok"), "degraded");
+    }
+
+    #[test]
+    fn missing_or_failed_dataman_cycle_is_reported_as_degraded() {
+        assert_eq!(dataman_health_status(None), "degraded");
+        assert_eq!(dataman_health_status(Some("down")), "degraded");
+        assert_eq!(dataman_health_status(Some("failed")), "degraded");
+        assert_eq!(dataman_health_status(Some("degraded")), "degraded");
+        assert_eq!(dataman_health_status(Some("ok")), "ok");
     }
 }
 

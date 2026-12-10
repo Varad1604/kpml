@@ -20,7 +20,7 @@ import { Alert, Note } from '../../components/ui/States';
 import { StepIndicator, StepPanel, SuccessPanel, SummaryList, WizardFooter } from '../../components/ui/Wizard';
 import { NumberPlate } from '../../components/truck/TruckCard';
 import type { DataManGateEntry, DataManPrefillData } from '../../domain/types';
-import { DM_BADGE, FromDataMan, QuickReasons, istInputFromIso } from '../dataman/DataManBits';
+import { DM_BADGE, FromDataMan, QuickReasons, istInputFromIso, useAutoRefresh } from '../dataman/DataManBits';
 import { PLATE_FORMAT_HINT, PLATE_FORMAT_OTHERS, isPlateFormatRefusal, plateFormatOverridable } from '../../domain/plate';
 
 interface FormValues {
@@ -116,12 +116,13 @@ export function NewReceivingPage() {
   const ref = useAsync(() => api.getReferenceData(), []);
   // Zero typing: the truck is picked from DataMan and every field is filled from it.
   const dmList = useAsync(async () => (api.listDataManGateEntries ? api.listDataManGateEntries() : null), []);
+  useAutoRefresh(dmList.reload);
   const [locked, setLocked] = useState<Partial<Record<keyof FormValues, boolean>>>({});
   const [picking, setPicking] = useState<string | null>(null);
   const [pickError, setPickError] = useState<string | null>(null);
   const [failedEntry, setFailedEntry] = useState<DataManGateEntry | null>(null);
   const [manualEntry, setManualEntry] = useState(false);
-  const dmLive = dmList.state.status === 'success' && dmList.state.data !== null;
+  const dmLive = dmList.state.status !== 'error' && Array.isArray(dmList.state.data);
   // Once a truck is picked from DataMan every field is read-only. A value DataMan does not
   // have yet shows "Waiting for DataMan" and the screen re-reads DataMan on its own.
   const picked = dmLive && !!locked.officialGateEntryRef;
@@ -394,8 +395,15 @@ export function NewReceivingPage() {
           </Alert>
         )}
         {step === 0 && (
-          <StepPanel title="Which truck?" hint={dmLive ? 'Tap the truck from the DataMan gate register.' : 'Copy the Gate Entry No. exactly as DataMan shows it.'}>
-            {dmLive && <DataManPicker entries={dmList.state.data ?? []} selected={values.officialGateEntryRef} picking={picking} onPick={pick} />}
+          <StepPanel title="Which truck?" hint={dmLive ? 'Pick a waste-paper truck from DataMan. Stores deliveries are listed in the Gate Register.' : 'Copy the Gate Entry No. exactly as DataMan shows it.'}>
+            {dmList.state.status === 'error' && <Alert tone="warning" title="DataMan unavailable" className="mb-4">
+              <p>Could not load DataMan gate entries. Retry, or enter the gate details manually below.</p>
+              <Button size="sm" variant="secondary" className="mt-2" onClick={dmList.reload}>Retry DataMan</Button>
+            </Alert>}
+            {dmLive && ref.state.status !== 'loading' && (
+              <DataManPicker entries={dmList.state.data ?? []} materials={ref.state.data?.materials ?? []}
+                selected={values.officialGateEntryRef} picking={picking} onPick={pick} />
+            )}
             {pickError && <Alert tone="danger">
               <p>{pickError}</p>
               <div className="mt-2 flex flex-wrap gap-2">
@@ -541,9 +549,13 @@ function SavedConfirmation({ visit, onAnother }: { visit: ReceivingVisit; onAnot
   );
 }
 
-function DataManPicker({ entries, selected, picking, onPick }: { entries: DataManGateEntry[]; selected: string; picking: string | null; onPick: (e: DataManGateEntry) => void }) {
-  const open = entries.filter((e) => !e.visitId);
-  if (!open.length) return <Note>No new DataMan gate entries in the last 7 days. Make the gate entry in DataMan; it appears here within a minute.</Note>;
+const paperGrade = /\b(?:paper|kraft|duplex|occ|occc|dsocc|core pipe|color record)\b/i;
+const normalizeGrade = (value: string) => value.trim().replace(/\s+/g, ' ').toUpperCase();
+
+function DataManPicker({ entries, materials, selected, picking, onPick }: { entries: DataManGateEntry[]; materials: string[]; selected: string; picking: string | null; onPick: (e: DataManGateEntry) => void }) {
+  const grades = new Set(['OCC', 'OCCC', ...materials.map(normalizeGrade).filter((name) => paperGrade.test(name))]);
+  const open = entries.filter((e) => !e.gateConfirmed && !e.exited && grades.has(normalizeGrade(e.material ?? '')));
+  if (!open.length) return <Note>No unconfirmed waste-paper trucks from DataMan in the last 7 days.</Note>;
   return (
     <ul className="flex max-h-[420px] flex-col gap-2 overflow-y-auto" aria-label="DataMan gate entries">
       {open.map((e) => (

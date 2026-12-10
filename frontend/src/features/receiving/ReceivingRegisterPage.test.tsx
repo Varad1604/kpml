@@ -38,7 +38,7 @@ it('clamps an out-of-range page and keeps filters in the URL', async () => {
   expect(params.get('days')).toBe('30');
   expect(params.get('sort')).toBe('oldest');
   expect(params.get('q')).toBe('MH20');
-  expect(mocks.listVisits).toHaveBeenCalledWith(expect.objectContaining({ page: 1 }));
+  await waitFor(() => expect(mocks.listVisits).toHaveBeenCalledWith(expect.objectContaining({ page: 1 })));
 });
 
 it.each(['0', '-2', 'abc', '100001'])('rewrites an invalid page parameter (%s)', async (page) => {

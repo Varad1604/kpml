@@ -109,13 +109,18 @@ try {
     Remove-Item Env:PGPASSWORD -ErrorAction SilentlyContinue
     if ($InitializeOnly) { return }
 
-    $dataManSecret = Read-Host 'DataMan password for pravahax_readonly' -AsSecureString
+    $dataManSecret = Read-Host 'DataMan password for pravahax_readonly (press Enter to skip DataMan)' -AsSecureString
     try {
-        $env:DATAMAN_DATABASE_URL = 'mssql://pravahax_readonly:' +
-            [Uri]::EscapeDataString((Get-PlainText $dataManSecret)) +
-            '@192.168.1.200:1433/KAYGAONNew24?encrypt=true'
+        if ($dataManSecret.Length -gt 0) {
+            $env:DATAMAN_DATABASE_URL = 'mssql://pravahax_readonly:' +
+                [Uri]::EscapeDataString((Get-PlainText $dataManSecret)) +
+                '@192.168.1.200:1433/KAYGAONNew24?encrypt=true'
+            $env:DATAMAN_TRUST_CERT = if ($TrustDataManCertificate) { '1' } else { '0' }
+        } else {
+            Remove-Item Env:DATAMAN_DATABASE_URL, Env:DATAMAN_TRUST_CERT -ErrorAction SilentlyContinue
+            Write-Warning 'DataMan is disabled for this run; the API will use local/manual workflows and report degraded DataMan health.'
+        }
     } finally { $dataManSecret.Dispose() }
-    $env:DATAMAN_TRUST_CERT = if ($TrustDataManCertificate) { '1' } else { '0' }
     $apiLog = Join-Path $state 'api.log'
     $apiErrorLog = Join-Path $state 'api-error.log'
     $apiProcess = Start-Process -FilePath $api -WindowStyle Hidden -PassThru `

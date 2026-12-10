@@ -16,13 +16,13 @@ vi.mock('../../api', () => ({ api: {
 } }));
 afterEach(cleanup);
 
-it('blocks tare above 100,000 kg with a maximum-weight error', async () => {
+it('lets a Gate Operator open tare without QC review access and rejects overweight entries', async () => {
   const { api } = await import('../../api');
   vi.mocked(api.getVisit).mockResolvedValue(visit({
     id: 'tare-limit', grossWeight: { value: '100000', unit: 'kg' }, tareWeight: null,
     qcStatus: 'pending', exitStatus: 'on_premises',
   }));
-  vi.mocked(api.getQcInspection).mockResolvedValue(null);
+  vi.mocked(api.getQcInspection).mockRejectedValue({ status: 403, code: 'FORBIDDEN' });
   vi.mocked(api.getTimeline).mockResolvedValue([]);
   render(<RouterProvider router={createMemoryRouter(
     [{ path: '/gate/follow-up/:id', element: <FollowUpPage /> }],
@@ -30,6 +30,7 @@ it('blocks tare above 100,000 kg with a maximum-weight error', async () => {
   )} />);
 
   fireEvent.change(await screen.findByRole('textbox', { name: /Empty truck weight/ }), { target: { value: '100001' } });
+  expect(api.getQcInspection).not.toHaveBeenCalled();
   fireEvent.click(screen.getByText('Next'));
 
   expect(screen.getByText(/cannot be more than 100000/i)).toBeTruthy();

@@ -40,8 +40,8 @@ describe('Home cards of the live app', () => {
     expect(tare?.desc).toContain('final QC decision');
 
     const html = renderToStaticMarkup(<MemoryRouter><FollowUpListPage /></MemoryRouter>);
-    expect(html).toContain('Tare may be recorded before QC');
-    expect(html).toContain('Exit stays blocked until QC makes a final decision');
+    expect(html).toContain('let the truck out after final QC and mill checks');
+    expect(html).toContain('then record the GRN for accepted loads');
   });
 
   it('the QC decisions card needs qc.decide: not for the QC operator, yes for the reviewer', () => {

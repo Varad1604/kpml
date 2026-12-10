@@ -1,4 +1,4 @@
-import { canRecordExit, hasRecordedGrn, needsGrn } from '../../domain/status';
+import { hasRecordedGrn } from '../../domain/status';
 import type { ReceivingVisit, User } from '../../domain/types';
 import { can } from '../../auth/permissions';
 import type { UiTone } from '../ui/tone';
@@ -29,7 +29,7 @@ export function truckStage(v: ReceivingVisit): { stage: TruckStage; actor: Actor
   if (v.qcStatus === 'pending' || v.qcStatus === 'in_progress') return { stage: 'waiting_qc', actor: 'qc' };
   if (v.qcStatus === 'submitted') return { stage: 'waiting_decision', actor: 'qc' };
   if (!v.tareWeight) return { stage: 'needs_tare', actor: 'gate' };
-  return needsGrn(v) && !canRecordExit(v) ? { stage: 'needs_grn', actor: 'gate' } : { stage: 'ready_exit', actor: 'gate' };
+  return { stage: 'ready_exit', actor: 'gate' };
 }
 
 export function actorsFor(user: User | null): Actor[] {

@@ -333,7 +333,7 @@ export const mockAdapter: ReceivingApi = {
       !s || [v.officialGateEntryRef, v.vehicleNumber, v.supplierDisplayName, v.officialGrnRef ?? ''].some((f) => normalize(f).includes(s)));
     if (q.qcStatus?.length) rows = rows.filter((v) => q.qcStatus!.includes(v.qcStatus));
     if (q.exitStatus) rows = rows.filter((v) => v.exitStatus === q.exitStatus);
-    if (q.grnStatus === 'official_pending') rows = rows.filter(v => v.grnStatus !== 'reference_recorded');
+    if (q.grnStatus === 'official_pending') rows = rows.filter(needsGrn);
     else if (q.grnStatus) rows = rows.filter((v) => v.grnStatus === q.grnStatus);
     const arrived = (v: ReceivingVisit) => v.arrivedAt ?? v.createdAt;
     // Trucks that arrived in the last N days, newest arrival first (the work lists).
@@ -371,7 +371,7 @@ export const mockAdapter: ReceivingApi = {
       today: vs.filter((v) => isToday(v.arrivedAt ?? v.createdAt)).length,
       needsTare: vs.filter((v) => v.exitStatus === 'on_premises' && !v.tareWeight).length,
       readyExit: vs.filter(canRecordExit).length,
-      grnPending: vs.filter(needsGrn).length,
+      grnPending: db.visits.filter(needsGrn).length,
       onPremises: vs.filter((v) => v.exitStatus === 'on_premises').length,
       done: vs.filter((v) => v.exitStatus === 'exited' && (v.qcStatus === 'rejected' || hasRecordedGrn(v))).length,
       days,
@@ -556,7 +556,6 @@ export const mockAdapter: ReceivingApi = {
     // v0.8.3 (B-06): a final QC decision is needed; a rejected load keeps its exit path (mill procedure).
     if (v.qcStatus === 'submitted') throw refuse('DOMAIN_RULE', 422, 'QC_NOT_CLEARED', 'QC has not recorded its decision for this truck yet. The truck can leave after QC accepts (or rejects) the load.');
     if (v.qcStatus === 'returned') throw refuse('DOMAIN_RULE', 422, 'QC_NOT_CLEARED', 'QC asked for a re-check. The truck cannot leave until QC records a new decision.');
-    if (v.qcStatus !== 'rejected' && !hasRecordedGrn(v) && !v.handwrittenGrnRef) throw rule('Record the GRN before letting an accepted truck leave.');
     const fields: Record<string, string> = {};
     if (!input.millChecksConfirmed) fields.millChecksConfirmed = 'Confirm the mill’s exit checks were completed.';
     const at = Date.parse(input.physicalExitAt);

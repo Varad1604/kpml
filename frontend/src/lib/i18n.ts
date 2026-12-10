@@ -63,7 +63,7 @@ export const L = {
   checksMustPass: { en: 'All three checks must be passed before approval or posting. Return the package to resolve an open issue.', mr: 'मंजुरी किंवा पोस्टिंगपूर्वी तिन्ही तपासण्या पास असणे आवश्यक आहे. त्रुटी सोडवण्यासाठी पॅकेज परत पाठवा.' },
   makerChecker: { en: 'You prepared this accounting, so another Head Accountant must approve and post it.', mr: 'हा लेखा तुम्ही तयार केला आहे, त्यामुळे दुसऱ्या मुख्य लेखापालांनी तो मंजूर करून पोस्ट करावा.' },
   exitNeedsQcDecision: { en: 'QC decision recorded', mr: 'QC निर्णय नोंदवला' },
-  grnNeedsQc: { en: 'After QC accepts the load, record the DataMan GRN before the truck leaves.', mr: 'QC ने माल स्वीकारल्यानंतर, ट्रक बाहेर जाण्यापूर्वी DataMan मधील GRN क्रमांक नोंदवा.' },
+  grnNeedsQc: { en: 'Record the DataMan GRN after QC accepts the load and the truck leaves.', mr: 'QC ने माल स्वीकारल्यानंतर आणि ट्रक बाहेर गेल्यानंतर DataMan मधील GRN क्रमांक नोंदवा.' },
   grnRejectedLoad: { en: 'QC rejected this load. A GRN No. is not recorded for a rejected load.', mr: 'QC ने हा माल नाकारला. नाकारलेल्या मालासाठी GRN क्र. नोंदवला जात नाही.' },
   packageEligibleOnly: { en: 'Only trucks that have left, were accepted by QC and have a GRN No. can be added.', mr: 'फक्त बाहेर गेलेले, QC ने स्वीकारलेले आणि GRN क्र. असलेले ट्रक जोडता येतात.' },
   duplicateInvoice: { en: 'This supplier invoice No. is already used in another package this financial year.', mr: 'हा पुरवठादार बीजक क्र. या आर्थिक वर्षात दुसऱ्या पॅकेजमध्ये आधीच वापरला आहे.' },
