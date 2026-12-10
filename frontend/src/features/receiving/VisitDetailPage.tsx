@@ -66,6 +66,8 @@ export function VisitDetailPage() {
     ['pending', 'in_progress'].includes(status) ? 'No readings submitted' : 'Revision details unavailable.';
 
   const fu = can(user, 'gate.followup');
+  const showBlockedGrn = !fu && user?.roles.includes('gate_doc')
+    && ['pending', 'in_progress', 'submitted', 'returned'].includes(status);
   const qualityWarnings = dataQualityWarnings(v);
   return (
     <>
@@ -78,6 +80,10 @@ export function VisitDetailPage() {
           {fu && <ButtonLink to={`/gate/follow-up/${v.id}`}>Tare, exit, GRN</ButtonLink>}
         </>} />
       {notice && <Alert tone="success" className="mb-8">{notice}</Alert>}
+      {showBlockedGrn && <Alert tone="info" title="GRN is waiting for QC" className="mb-8">
+        <p>GRN can be recorded only after QC accepts the load.</p>
+        <Button disabled variant="secondary" className="mt-2">Record GRN</Button>
+      </Alert>}
       {qualityWarnings.length > 0 && <Alert tone="warning" title="DataMan data needs review" className="mb-8">
         <ul className="list-disc pl-5">{qualityWarnings.map((warning) => <li key={warning}>{warning}</li>)}</ul>
       </Alert>}

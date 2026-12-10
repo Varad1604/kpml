@@ -106,6 +106,8 @@ async fn r11_1_submitted_blocks_gate_actions_and_work_counts_agree(pool: PgPool)
     let grn_path = format!("/api/v1/receiving-visits/{id}/grn-links");
     let exit = || json!({"physicalExitAt":chrono::Utc::now(),"millChecksConfirmed":true});
     let grn = || json!({"officialGrnRef":"QA-R11-ACCEPTED","verifiedInDataManByStaff":true});
+    let operator = login_as(&server, &pool, "release-document-operator", "gate_doc").await?;
+    write(&server, &grn_path, &operator, "1", grn()).await.assert_status(StatusCode::FORBIDDEN);
     for (path, body) in [(&exit_path, exit()), (&grn_path, grn())] {
         let response = write(&server, path, &gate, "1", body).await;
         response.assert_status(StatusCode::CONFLICT);
