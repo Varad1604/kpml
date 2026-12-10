@@ -347,9 +347,14 @@ impl ErpAutomation {
     async fn apply_receiving_enrichment(&self, rows: &[serde_json::Value]) -> Result<u64, String> {
         let mut tx = self.pool.begin().await.map_err(|error| error.to_string())?;
         sqlx::query(
-            "INSERT INTO receiving_grn_exceptions (visit_id,grn_key,grn_ref)
-             SELECT v.id,kpmpl_grn_key(s.grn_ref),BTRIM(s.grn_ref)
-             FROM jsonb_to_recordset($1) AS s(doc_id text, grn_ref text)
+            "INSERT INTO receiving_grn_exceptions (visit_id,grn_key,grn_ref,state)
+             SELECT v.id,kpmpl_grn_key(s.grn_ref),BTRIM(s.grn_ref),
+                    CASE WHEN v.exit_status='on_premises' AND v.physical_exit_at IS NULL
+                         AND s.exited_at IS NULL
+                         AND (COALESCE(v.arrived_at,v.created_at) AT TIME ZONE 'Asia/Kolkata')::date
+                             >= (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')::date - 2
+                    THEN 'pending' ELSE 'deferred' END
+             FROM jsonb_to_recordset($1) AS s(doc_id text, grn_ref text, exited_at timestamptz)
              JOIN receiving_visits v ON v.official_gate_entry_ref=s.doc_id
              WHERE kpmpl_grn_key(s.grn_ref) IS NOT NULL
                AND v.qc_status NOT IN ('accepted','accepted_with_deduction')

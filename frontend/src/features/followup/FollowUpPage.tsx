@@ -105,7 +105,7 @@ function JobTiles({ v, go }: { v: ReceivingVisit; go: (j: Job) => void }) {
       button: v.exitStatus === 'exited' ? undefined : v.tareWeight ? 'Correct empty weight' : 'Weigh empty truck' },
     { job: 'exit', icon: DoorOpen, title: 'Let truck out',
       tone: v.exitStatus === 'exited' ? 'done' : exitReady ? 'action' : 'waiting', status: v.exitStatus === 'exited' ? 'Done' : exitReady ? 'To do' : 'Not yet',
-      detail: v.exitStatus === 'exited' ? <>Out at <span className="font-mono">{formatDateTime(v.physicalExitAt)}</span></> : exitReady ? 'The truck is ready for the mill exit checks.' : !v.tareWeight ? 'Weigh the empty truck first.' : v.qcStatus === 'returned' ? 'QC asked for a re-check.' : 'Exit requires an accepted QC decision.',
+      detail: v.exitStatus === 'exited' ? <>Out at <span className="font-mono">{formatDateTime(v.physicalExitAt)}</span></> : exitReady ? 'The truck is ready for the mill exit checks.' : !v.tareWeight ? 'Weigh the empty truck first.' : v.plateOverrideNeedsReview ? 'Plate override needs approval from another authorized user.' : v.qcStatus === 'returned' ? 'QC asked for a re-check.' : 'Exit requires an accepted QC decision.',
       button: v.exitStatus === 'exited' ? undefined : 'Let truck out', disabled: !exitReady },
     { job: 'grn', icon: Receipt, title: 'Enter GRN No.',
       tone: grnRecorded ? 'done' : grnPending ? 'action' : 'waiting', status: grnRecorded ? 'Done' : grnPending ? 'To do' : 'Not yet',
@@ -234,6 +234,7 @@ function ExitWizard({ v, onSaved, onReload, go }: JobProps) {
   const prereq: { ok: boolean; label: ReactNode }[] = [
     { ok: !!v.tareWeight, label: 'Empty truck weighed' },
     { ok: qcDone(v), label: 'QC accepted the load' },
+    ...(v.plateOverrideNeedsReview ? [{ ok: false, label: 'Plate override needs approval' }] : []),
   ];
   const ready = prereq.every((p) => p.ok);
   // A returned truck is blocked (B-06); a rejected load remains blocked.

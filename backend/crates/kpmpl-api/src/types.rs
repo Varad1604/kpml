@@ -130,6 +130,9 @@ pub struct ReceivingVisit {
     pub plate_override_needs_review: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[sqlx(skip)]
+    pub plate_override_requested_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[sqlx(skip)]
     pub gate_duplicate_of: Option<String>,
     pub id: String,
     pub official_gate_entry_ref: String,

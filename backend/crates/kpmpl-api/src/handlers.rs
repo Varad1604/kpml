@@ -1537,7 +1537,8 @@ pub async fn create_visit(
     }
     let Some(mut visit) = row_to_visit(&row) else { return err(accounting_database_error()) };
     visit.plate_override = plate_format_override.is_some();
-    visit.plate_override_needs_review = visit.plate_override && !can_override_open_plate(&user);
+    visit.plate_override_needs_review = visit.plate_override;
+    visit.plate_override_requested_by = visit.plate_override.then(|| user.id.clone());
     let Ok(body) = serde_json::to_string(&DataEnvelope { data: visit }) else { return err(accounting_database_error()) };
     if sqlx::query(
         "INSERT INTO idempotency_records (id, user_id, method, path, key, response_status, response_body, request_fingerprint)
@@ -1725,11 +1726,10 @@ async fn record_plate_format_override(
     vehicle: &str,
     reason: &str,
 ) -> Result<(), ApiError> {
-    let review = !can_override_open_plate(user);
-    sqlx::query("UPDATE receiving_visits SET plate_override=true, plate_override_needs_review=$2 WHERE id=$1")
-        .bind(visit_id).bind(review).execute(&mut *tx).await.map_err(|_| accounting_database_error())?;
-    let disposition = if review { "requested for Document Authority review" } else { "accepted by a supervisor" };
-    let detail = format!("Plate override: vehicle number {vehicle} {disposition}. Reason: {reason}");
+    sqlx::query("UPDATE receiving_visits SET plate_override=true, plate_override_needs_review=true,
+        plate_override_requested_by=$2, plate_override_approved_by=NULL WHERE id=$1")
+        .bind(visit_id).bind(&user.id).execute(&mut *tx).await.map_err(|_| accounting_database_error())?;
+    let detail = format!("Plate override requested for vehicle {vehicle}. Reason: {reason}");
     add_timeline_event_tx(&mut *tx, Some(&visit_id), None, &user.display_name, "plate_format_override", Some(&detail), "app")
         .await.map_err(|_| accounting_database_error())?;
     let new_state = json!({
@@ -1751,6 +1751,53 @@ async fn record_plate_format_override(
     .execute(&mut *tx).await
     .map_err(|_| accounting_database_error())?;
     Ok(())
+}
+
+#[derive(serde::Deserialize)]
+pub struct PlateOverrideApproval { reason: String }
+
+pub async fn approve_plate_override(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    ApiJson(input): ApiJson<PlateOverrideApproval>,
+) -> Response {
+    let user = match require_user(State(state.clone()), headers.clone()).await {
+        Ok(user) => user,
+        Err(error) => return error,
+    };
+    if !can_override_open_plate(&user) { return err(forbidden()); }
+    let reason = match clean_text(&input.reason, 10, 300, false) {
+        Ok(reason) => reason,
+        Err(message) => return err(accounting_field_error("reason", &message)),
+    };
+    let Ok(mut tx) = state.pool.begin().await else { return err(accounting_database_error()) };
+    let visit = match lock_gate_visit(&mut tx, id, &headers).await {
+        Ok(visit) => visit,
+        Err(error) => return err(error),
+    };
+    let requested_by: Option<String> = visit.get("plate_override_requested_by");
+    if requested_by.as_deref() == Some(user.id.as_str()) {
+        return err(ApiError::new("SELF_APPROVAL_NOT_ALLOWED", "Another authorized user must approve this plate override.", 403));
+    }
+    if requested_by.is_none() || !visit.get::<bool, _>("plate_override_needs_review") {
+        return err(gate_rule("No plate override is awaiting approval."));
+    }
+    if sqlx::query("UPDATE receiving_visits SET plate_override_needs_review=false,
+        plate_override_approved_by=$2, version=version+1, updated_at=now() WHERE id=$1")
+        .bind(id).bind(&user.id).execute(&mut *tx).await.is_err() {
+        return err(accounting_database_error());
+    }
+    let detail = format!("Plate override approved. Reason: {reason}");
+    let state = json!({"requestedBy":requested_by, "approvedBy":user.id, "reason":reason}).to_string();
+    if add_timeline_event_tx(&mut tx, Some(&id), None, &user.display_name, "plate_override_approved", Some(&detail), "app").await.is_err()
+        || sqlx::query("INSERT INTO audit_events (event_type,user_id,resource_type,resource_id,action,new_state)
+            VALUES ('receiving',$1,'receiving_visit',$2,'receiving.plate_override_approved',$3)")
+            .bind(Uuid::parse_str(&user.id).ok()).bind(id.to_string()).bind(state).execute(&mut *tx).await.is_err()
+        || tx.commit().await.is_err() {
+        return err(accounting_database_error());
+    }
+    ok(json!({"approved":true}))
 }
 
 /// Round 10 R8-1: a GRN No. is typed in plain ASCII. A non-ASCII character (zero-width space,
@@ -2224,7 +2271,7 @@ fn require_qc_accepted(status: &str) -> Result<(), ApiError> {
 }
 const TARE_PENDING_PREDICATE: &str =
     "exit_status = 'on_premises' AND NULLIF(BTRIM(tare_weight_value), '') IS NULL";
-const EXIT_READY_PREDICATE: &str = "exit_status = 'on_premises'
+const EXIT_READY_PREDICATE: &str = "exit_status = 'on_premises' AND NOT plate_override_needs_review
     AND NULLIF(BTRIM(tare_weight_value), '') IS NOT NULL
     AND qc_status IN ('accepted', 'accepted_with_deduction')";
 const GRN_PENDING_PREDICATE: &str = "qc_status IN ('accepted', 'accepted_with_deduction')
@@ -2516,6 +2563,9 @@ pub async fn record_exit(
     if let Err(error) = require_qc_accepted(&qc_status) {
         return err(error);
     }
+    if visit.get::<bool, _>("plate_override_needs_review") {
+        return err(ApiError::new("PLATE_OVERRIDE_PENDING", "Another authorized user must approve the plate override before exit.", 409));
+    }
     let tare: Option<String> = visit.get("tare_weight_value");
     if !tare.as_deref().is_some_and(|value| kg_weight(value).is_ok()) {
         return err(gate_rule("Record a valid tare before exit."));
@@ -2792,9 +2842,13 @@ pub struct GrnQcResolution {
     reason: String,
 }
 
+#[derive(serde::Deserialize)]
+pub struct GrnQcExceptionQuery { older: Option<bool> }
+
 pub async fn list_grn_qc_exceptions(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
+    Query(query): Query<GrnQcExceptionQuery>,
 ) -> Response {
     let user = match require_user(State(state.clone()), headers).await {
         Ok(user) => user,
@@ -2803,7 +2857,8 @@ pub async fn list_grn_qc_exceptions(
     if let Err(error) = authorize(&user, "grn.exception.resolve") { return err(error); }
     let rows = sqlx::query("SELECT e.visit_id,v.official_gate_entry_ref,v.vehicle_number,e.grn_ref,e.detected_at
         FROM receiving_grn_exceptions e JOIN receiving_visits v ON v.id=e.visit_id
-        WHERE e.state='pending' ORDER BY e.detected_at,e.visit_id,e.grn_key")
+        WHERE e.state=$1 ORDER BY e.detected_at,e.visit_id,e.grn_key")
+        .bind(if query.older.unwrap_or(false) { "deferred" } else { "pending" })
         .fetch_all(&state.pool).await;
     match rows {
         Ok(rows) => ok(rows.into_iter().map(|row| json!({
@@ -2849,7 +2904,7 @@ pub async fn resolve_grn_qc_exception(
         Err(error) => return err(error),
     }
     let updated = sqlx::query("UPDATE receiving_grn_exceptions SET state=$3, reason=$4, resolved_by=$5, resolved_at=now()
-        WHERE visit_id=$1 AND grn_key=kpmpl_grn_key($2) AND state='pending'")
+        WHERE visit_id=$1 AND grn_key=kpmpl_grn_key($2) AND state IN ('pending','deferred')")
         .bind(input.visit_id).bind(&input.grn_ref).bind(next).bind(&reason).bind(&user.id)
         .execute(&mut *tx).await;
     match updated {
@@ -3091,14 +3146,10 @@ impl WorkListQuery {
     }
 }
 
-const QC_QUEUE_VISIT_FILTER: &str = r#"v.qc_status IN ('pending', 'in_progress', 'submitted', 'returned')
-             AND NOT kpmpl_grn_exception_blocks(v.id, NULL)
-             AND NOT (
-                 v.created_by = 'erp_automation' AND v.qc_status = 'pending'
-                 AND v.exit_status = 'on_premises'
-                 AND COALESCE(v.arrived_at, v.created_at) < NOW() - INTERVAL '7 days'
-             )
-             AND NOT (v.created_by = 'erp_automation' AND v.qc_status = 'pending' AND v.exit_status = 'exited')"#;
+fn qc_queue_visit_filter() -> String {
+    format!("(({QC_WAITING_PREDICATE}) OR (v.qc_status IN ('in_progress','submitted','returned')
+        AND NOT kpmpl_grn_exception_blocks(v.id, NULL)))")
+}
 
 /// GET /qc/queue
 pub async fn get_qc_queue(
@@ -3118,8 +3169,9 @@ pub async fn get_qc_queue(
     // receiving visit, and the per-truck lookups made this list time out ("No connection").
     // Trucks the sync created from old DataMan history (over 7 days, never touched by QC)
     // are left out; they are not waiting for a sample.
+    let queue_filter = qc_queue_visit_filter();
     let qc_filter = format!(
-        "{QC_QUEUE_VISIT_FILTER} AND ($1 = '' OR strpos(lower(concat_ws(' ', v.vehicle_number, v.official_gate_entry_ref, v.supplier_display_name)), lower($1)) > 0
+        "{queue_filter} AND ($1 = '' OR strpos(lower(concat_ws(' ', v.vehicle_number, v.official_gate_entry_ref, v.supplier_display_name)), lower($1)) > 0
          OR (kpmpl_plate_key($1) <> '' AND strpos(v.vehicle_number_key, kpmpl_plate_key($1)) > 0))"
     );
     let sql = format!(
@@ -3139,7 +3191,7 @@ pub async fn get_qc_queue(
            WHERE {qc_filter} AND COALESCE(v.arrived_at, v.created_at) >= $5 AND (cardinality($2::text[]) = 0 OR v.qc_status = ANY($2))
            ORDER BY {} LIMIT $3 OFFSET $4"#, visit_sort_order(q.sort.as_deref().unwrap_or("oldest")));
     let search = q.search.as_deref().unwrap_or("").trim();
-    let counts_sql = format!("SELECT qc_status, count(*) FROM receiving_visits v WHERE {QC_QUEUE_VISIT_FILTER} AND ($1 = '' OR strpos(lower(concat_ws(' ', v.vehicle_number, v.official_gate_entry_ref, v.supplier_display_name)), lower($1)) > 0
+    let counts_sql = format!("SELECT qc_status, count(*) FROM receiving_visits v WHERE {queue_filter} AND ($1 = '' OR strpos(lower(concat_ws(' ', v.vehicle_number, v.official_gate_entry_ref, v.supplier_display_name)), lower($1)) > 0
                   OR (kpmpl_plate_key($1) <> '' AND strpos(v.vehicle_number_key, kpmpl_plate_key($1)) > 0)) AND COALESCE(v.arrived_at, v.created_at) >= $2 GROUP BY qc_status");
     let start = ist_window_start(chrono::Utc::now(), WORKLIST_DAYS);
     let counts = match sqlx::query_as::<_, (String, i64)>(&counts_sql).bind(search).bind(start).fetch_all(&state.pool).await {
@@ -3657,7 +3709,7 @@ pub async fn get_overview(
     let on_premises: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM receiving_visits WHERE exit_status = 'on_premises'").fetch_one(&state.pool).await.unwrap_or(0);
 
     let awaiting_inspection: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM receiving_visits v
-        WHERE {QC_QUEUE_VISIT_FILTER} AND {QC_WAITING_PREDICATE}
+        WHERE {QC_WAITING_PREDICATE}
           AND COALESCE(v.arrived_at, v.created_at) >= $1"))
         .bind(worklist_start).fetch_one(&state.pool).await.unwrap_or(0);
     let in_progress: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM receiving_visits WHERE qc_status = 'in_progress'").fetch_one(&state.pool).await.unwrap_or(0);
@@ -3691,7 +3743,7 @@ pub async fn get_overview(
     let posted: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM erp_milestones WHERE milestone_type = 'final_posting' AND status = 'confirmed'").fetch_one(&state.pool).await.unwrap_or(0);
 
     let oldest_awaiting_qc = sqlx::query(&format!("SELECT * FROM receiving_visits v
-        WHERE {QC_QUEUE_VISIT_FILTER} AND {QC_WAITING_PREDICATE}
+        WHERE {QC_WAITING_PREDICATE}
           AND COALESCE(v.arrived_at, v.created_at) >= $1
         ORDER BY COALESCE(v.arrived_at, v.created_at) ASC LIMIT 5"))
         .bind(worklist_start)
@@ -6763,11 +6815,13 @@ fn row_to_visit(r: &sqlx::postgres::PgRow) -> Option<ReceivingVisit> {
     Some(ReceivingVisit {
         plate_override: r.try_get("plate_override").unwrap_or(false),
         plate_override_needs_review: r.try_get("plate_override_needs_review").unwrap_or(false),
+        plate_override_requested_by: r.try_get("plate_override_requested_by").ok().flatten(),
         gate_duplicate_of: r.try_get::<Option<Uuid>, _>("gate_duplicate_of").ok().flatten().map(|id| id.to_string()),
         eligibility: ReceivingEligibility {
             qc_accepted: accepted,
             needs_tare: exit_status == "on_premises" && !has_tare,
-            ready_exit: exit_status == "on_premises" && has_tare && accepted,
+            ready_exit: exit_status == "on_premises" && has_tare && accepted
+                && !r.try_get::<bool, _>("plate_override_needs_review").unwrap_or(false),
             needs_grn: exit_status == "exited" && accepted && !recorded_grn,
         },
         id: id_uuid.to_string(),

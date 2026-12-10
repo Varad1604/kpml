@@ -7,7 +7,7 @@ use sqlx::PgPool;
 use std::sync::Arc;
 use uuid::Uuid;
 
-fn server_for(pool: &PgPool, root: &std::path::Path) -> TestServer {
+pub(super) fn server_for(pool: &PgPool, root: &std::path::Path) -> TestServer {
     let state = Arc::new(AppState {
         package_allows_handwritten_grn: false,
         overview_roles: super::handlers::overview_roles(None),
@@ -30,7 +30,7 @@ fn server_for(pool: &PgPool, root: &std::path::Path) -> TestServer {
     )
 }
 
-async fn login_as(server: &TestServer, pool: &PgPool, username: &str, role: &str) -> Result<String, Box<dyn std::error::Error>> {
+pub(super) async fn login_as(server: &TestServer, pool: &PgPool, username: &str, role: &str) -> Result<String, Box<dyn std::error::Error>> {
     let password = "QA-R10 disposable test password";
     let salt = Uuid::now_v7().to_string();
     let hash = auth::hash_password(password, &salt).map_err(|error| error.to_string())?;
@@ -48,7 +48,7 @@ async fn login_as(server: &TestServer, pool: &PgPool, username: &str, role: &str
     Ok(cookie.ok_or("secure session cookie")?)
 }
 
-async fn create(server: &TestServer, cookie: &str, gate_ref: &str, plate: &str, reason: Option<&str>) -> TestResponse {
+pub(super) async fn create(server: &TestServer, cookie: &str, gate_ref: &str, plate: &str, reason: Option<&str>) -> TestResponse {
     let mut body = json!({
         "officialGateEntryRef": gate_ref, "vehicleNumber": plate,
         "supplierDisplayName": "QA-R10 supplier", "materialDisplayName": "WASTE KRAFT",

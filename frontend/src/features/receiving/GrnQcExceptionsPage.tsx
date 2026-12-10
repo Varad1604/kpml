@@ -11,9 +11,11 @@ import { EmptyState, ErrorState, LoadingState } from '../../components/ui/States
 import { WriteError } from '../../components/ui/WriteError';
 
 export function GrnQcExceptionsPage() {
-  const { state, reload } = useAsync(() => api.listGrnQcExceptions?.() ?? Promise.resolve([]), []);
+  const [older, setOlder] = useState(false);
+  const { state, reload } = useAsync(() => api.listGrnQcExceptions?.(older) ?? Promise.resolve([]), [older]);
   return <>
-    <PageHeader title="Exception: GRN before QC" back="/receiving" />
+    <PageHeader title="Exception: GRN before QC" back="/receiving"
+      actions={<Button variant="secondary" onClick={() => setOlder(!older)}>{older ? 'Show current exceptions' : 'Review older exceptions'}</Button>} />
     {state.status === 'loading' ? <LoadingState /> : state.status === 'error'
       ? <ErrorState error={state.error} onRetry={reload} />
       : state.data.length === 0 ? <EmptyState title="No GRN before QC exceptions" />

@@ -37,6 +37,7 @@ pub fn route_actions(method: &Method, route: &str) -> Option<&'static [&'static 
         ("PATCH", "/receiving-visits/{id}") => &["receiving.edit"],
         ("POST", "/receiving-visits/{id}/weighments") => &["weighment.record"],
         ("POST", "/receiving-visits/{id}/exit") => &["movement.exit"],
+        ("POST", "/receiving-visits/{id}/plate-override-approval") => &["receiving.edit"],
         ("POST", "/grn-qc-exceptions") => &["grn.exception.resolve"],
         ("POST", "/receiving-visits/{id}/grn-links") => &["grn.record"],
         // Round 10 R9-1: approving an official GRN over a handwritten GRN reuses the existing
@@ -94,6 +95,7 @@ pub fn allowed_query_keys(method: &Method, route: &str) -> Option<&'static [&'st
     }
     let route = route.strip_prefix("/api/v1").unwrap_or(route);
     let keys: &'static [&'static str] = match route {
+        "/grn-qc-exceptions" => &["older"],
         "/receiving-visits" => &["gateWork", "gateEntryNo", "search", "qcStatus", "exitStatus", "grnStatus", "page", "pageSize", "sinceDays", "sort"],
         "/receiving-visits/counts" => &["days"],
         "/receiving-visits/{id}" => &["local"],
@@ -101,7 +103,7 @@ pub fn allowed_query_keys(method: &Method, route: &str) -> Option<&'static [&'st
         "/document-packages" => &["page", "sort", "status", "search", "sinceDays"],
         "/qc/queue" => &["page", "sort", "status", "search"],
         "/head-office/cases" | "/accounting/queue" | "/head-accountant/cases"
-        | "/admin/users" | "/grn-qc-exceptions" | "/qc/review-queue" | "/reports/overview" | "/grn-replacement-approvals" => &[],
+        | "/admin/users" | "/qc/review-queue" | "/reports/overview" | "/grn-replacement-approvals" => &[],
         _ => return None,
     };
     Some(keys)

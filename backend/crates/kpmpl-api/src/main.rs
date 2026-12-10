@@ -457,6 +457,7 @@ pub(crate) fn api_routes() -> Router<Arc<AppState>> {
         // Gate follow-up (§5.3)
         .route("/receiving-visits/{id}/weighments", post(handlers::record_tare))
         .route("/receiving-visits/{id}/exit", post(handlers::record_exit))
+        .route("/receiving-visits/{id}/plate-override-approval", post(handlers::approve_plate_override))
         .route("/receiving-visits/{id}/grn-links", post(handlers::record_grn))
         .route("/grn-qc-exceptions", get(handlers::list_grn_qc_exceptions).post(handlers::resolve_grn_qc_exception))
         .route("/grn-replacement-approvals", get(handlers::list_grn_replacement_approvals))
@@ -524,3 +525,5 @@ mod r10_handwritten_grn_test;
 #[cfg(test)]
 #[path = "r10_plate_test.rs"]
 mod r10_plate_test;
+#[cfg(test)]
+mod r11_release_test;

@@ -92,6 +92,7 @@ export interface ReceivingVisit {
   gateDuplicateOf?: string;
   plateOverride?: boolean;
   plateOverrideNeedsReview?: boolean;
+  plateOverrideRequestedBy?: string;
   eligibility?: { qcAccepted: boolean; needsTare: boolean; readyExit: boolean; needsGrn: boolean };
   latestQcRevision?: Pick<QcRevision, 'revision' | 'state'> | null;
   dataMan?: DataManPrefill;
