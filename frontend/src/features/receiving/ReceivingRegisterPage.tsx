@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { api } from '../../api';
 import { useAsync } from '../../hooks/useAsync';
+import { readPage, usePageClamp } from '../../hooks/useWorkPaging';
 import { useAuth } from '../../auth/AuthContext';
 import { can } from '../../auth/permissions';
 import { ListCard, ListToolbar, PageHeader, TextButton, ViewLink } from '../../components/ui/Layout';
@@ -15,10 +16,6 @@ import { gateViews, isGateViewKey, type GateViewKey } from './views';
 import type { VisitSort } from '../../domain/types';
 
 const sorts: VisitSort[] = ['newest', 'oldest', 'gateEntry', 'vehicle', 'supplier', 'supplierDesc'];
-const readPage = (value: string | null) => {
-  const page = Number(value);
-  return value && /^[0-9]+$/.test(value) && Number.isSafeInteger(page) && page > 0 && page <= 100_000 ? page : 1;
-};
 const readDays = (value: string | null): number | undefined => {
   if (value === null) return 7;
   const days = Number(value);
@@ -58,18 +55,7 @@ export function ReceivingRegisterPage() {
     [view, search, page, sinceDays, sort],
   );
   useQcRefresh(reload);
-  const pages = state.data ? Math.max(1, Math.ceil(state.data.total / PAGE_SIZE)) : 1;
-  useEffect(() => {
-    const rawPageInvalid = pageParam !== null
-      && (!/^[0-9]+$/.test(pageParam) || Number(pageParam) < 1 || Number(pageParam) > 100_000);
-    const boundedPage = state.data ? Math.min(page, pages) : page;
-    if (rawPageInvalid || boundedPage !== page) {
-      setParams((p) => {
-        if (boundedPage === 1) p.delete('page'); else p.set('page', String(boundedPage));
-        return p;
-      }, { replace: true });
-    }
-  }, [pageParam, page, pages, state.data, setParams]);
+  const pages = usePageClamp(state.status === 'success' && state.data.page === page ? state.data.total : undefined, PAGE_SIZE) ?? 1;
   useEffect(() => {
     if (params.get('days') !== null && sinceDays === undefined) {
       setParams((p) => { p.delete('days'); return p; }, { replace: true });

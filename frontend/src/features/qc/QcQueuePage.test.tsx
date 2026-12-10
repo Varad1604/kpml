@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
-import { cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { visit } from '../../test/fixtures081';
 import { QcQueuePage } from './QcQueuePage';
@@ -14,6 +14,23 @@ vi.mock('../../api', async (importOriginal) => {
 });
 
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
+
+it('replaces an out-of-range URL, preserves filters, and reloads the last page', async () => {
+  qcPage.mockImplementation(({ page }: { page: number }) => Promise.resolve({
+    data: page === 2 ? [{ visit: visit({ qcStatus: 'submitted', vehicleNumber: 'MH04AB1234' }), latestRevision: 1, lastReturnReason: null }] : [],
+    page, pageSize: 50, total: 51, counts: { submitted: 51 },
+  }));
+  const router = createMemoryRouter(
+    [{ path: '/qc', element: <QcQueuePage /> }, { path: '/home', element: <p>Home</p> }],
+    { initialEntries: ['/home', '/qc?page=9&tab=submitted&q=MH04'] },
+  );
+  render(<RouterProvider router={router} />);
+  await waitFor(() => expect(router.state.location.search).toBe('?page=2&tab=submitted&q=MH04'));
+  expect(await screen.findByText('Page 2 of 2 · 51 total')).toBeTruthy();
+  expect(await screen.findByText('MH04AB1234')).toBeTruthy();
+  await act(async () => { await router.navigate(-1); });
+  expect(router.state.location.pathname).toBe('/home');
+});
 
 it('does not tell a reviewer to take a sample', async () => {
   qcPage.mockResolvedValue({

@@ -8,7 +8,7 @@ import { StepIndicator, StepPanel, SuccessPanel, SummaryList, WizardFooter } fro
 import { NumberPlate, TruckCard } from '../../components/truck/TruckCard';
 import { actorsFor } from '../../components/truck/truckStage';
 import { cn } from '../../components/ui/cn';
-import { useWorkPaging } from '../../hooks/useWorkPaging';
+import { usePageClamp, useWorkPaging } from '../../hooks/useWorkPaging';
 import { api } from '../../api';
 import { listRecentVisits } from '../../api/listAll';
 import { useAsync } from '../../hooks/useAsync';
@@ -61,6 +61,7 @@ export function PackagesPage() {
   const { state, reload } = useAsync(() => api.packagePage({
     page, sort, status: tab.states.join(','), search, ...(sinceDays ? { sinceDays } : {}),
   }), [page, sort, tab, search, sinceDays]);
+  usePageClamp(state.status === 'success' && state.data.page === page ? state.data.total : undefined);
   useAutoRefresh(reload);
   const counts = state.data?.counts ?? {};
   const rows = state.data?.data ?? [];
