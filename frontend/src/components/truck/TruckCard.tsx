@@ -11,6 +11,7 @@ import { cn } from '../ui/cn';
 import { GRN_BEFORE_QC_LABEL } from '../../domain/grnBeforeQc';
 import { normalizePlate } from '../../domain/plate';
 import { dataQualityWarnings, displayValue } from '../../domain/dataQuality';
+import { QC_ACCEPTED } from '../../domain/status';
 
 /** Vehicle number in a number-plate frame. */
 export function NumberPlate({ value, className }: { value: string; className?: string }) {
@@ -40,6 +41,7 @@ export function TruckCard({ v, to, actors, chip, action, extra }: {
   const gateEntry = displayValue(v.officialGateEntryRef);
   const qualityWarnings = dataQualityWarnings(v);
   const label = chip?.label ?? stageLabel[truckStage(v).stage];
+  const qcPending = v.qcStatus !== 'rejected' && !QC_ACCEPTED.some(status => status === v.qcStatus);
   const body = (
     <div className={cn('grid gap-x-6 gap-y-2 rounded-xl border border-rule border-l-[6px] bg-surface p-4 shadow-sm transition-colors',
       'lg:grid-cols-[minmax(220px,auto)_minmax(0,1fr)_auto] lg:items-center', toneClasses[tone].accent,
@@ -62,6 +64,7 @@ export function TruckCard({ v, to, actors, chip, action, extra }: {
       </div>
       <div className="flex flex-wrap items-center gap-3 lg:justify-end">
         <StatusChip tone={tone}>{label}</StatusChip>{' '}
+        {qcPending && label !== 'QC pending' && <StatusChip tone="waiting">QC pending</StatusChip>}
         {v.grnQcException && <><StatusChip tone="problem">{GRN_BEFORE_QC_LABEL}</StatusChip>{' '}</>}
         {action && <span className="text-[16px] font-semibold text-brand-700 group-hover:underline">{action} <span aria-hidden>→</span></span>}
       </div>

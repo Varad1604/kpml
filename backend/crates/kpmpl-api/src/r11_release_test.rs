@@ -10,6 +10,30 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore = "requires disposable PostgreSQL"]
+async fn tare_does_not_unlock_exit_or_grn_while_qc_is_pending(pool: PgPool) -> TestResult {
+    let server = server(&pool);
+    let cookie = login_as(&server, &pool, "tare-before-decision", "gate").await?;
+    for status in ["pending", "submitted"] {
+        let id = visit(&pool, status, None, 0).await?;
+        sqlx::query("UPDATE receiving_visits SET gross_weight_value='16000', gross_weight_unit='kg' WHERE id=$1")
+            .bind(id).execute(&pool).await?;
+        let path = format!("/api/v1/receiving-visits/{id}");
+        write(&server, &format!("{path}/weighments"), &cookie, "1",
+            json!({"kind":"tare","value":"8000","unit":"kg"})).await.assert_status_ok();
+        for (action, body) in [
+            ("exit", json!({"physicalExitAt":chrono::Utc::now(),"millChecksConfirmed":true})),
+            ("grn-links", json!({"officialGrnRef":"QA-PENDING","verifiedInDataManByStaff":true})),
+        ] {
+            let response = write(&server, &format!("{path}/{action}"), &cookie, "2", body).await;
+            response.assert_status(StatusCode::CONFLICT);
+            assert_eq!(response.json::<Value>()["error"]["code"], "QC_NOT_ACCEPTED");
+        }
+    }
+    Ok(())
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore = "requires disposable PostgreSQL"]
 async fn only_plate_approver_roles_can_list_pending_overrides(pool: PgPool) -> TestResult {
     let pending = visit(&pool, "pending", None, 0).await?;
     visit(&pool, "pending", None, 0).await?;

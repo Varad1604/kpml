@@ -36,8 +36,8 @@ describe('Home cards of the live app', () => {
   it('explains that tare may precede QC but exit waits for a final QC decision', () => {
     current = user(['gate']);
     const tare = homeCardsFor(current).main.find((card) => card.id === 'tare');
-    expect(tare?.desc).toContain('before QC');
-    expect(tare?.desc).toContain('final QC decision');
+    expect(tare?.desc).toContain('while QC is pending');
+    expect(tare?.desc).toContain('Exit and GRN require QC acceptance');
 
     const html = renderToStaticMarkup(<MemoryRouter><FollowUpListPage /></MemoryRouter>);
     expect(html).toContain('let the truck out after final QC and mill checks');

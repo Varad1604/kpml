@@ -20,3 +20,10 @@ it('trims display text and does not present created time as a missing arrival ti
   expect(screen.getByText('Kraft')).toBeTruthy();
   expect(screen.getByText('Arrival not recorded')).toBeTruthy();
 });
+
+it('shows QC pending alongside the tare action for a truck awaiting its QC decision', () => {
+  const truck = visit({ qcStatus: 'submitted', exitStatus: 'on_premises', tareWeight: null });
+  const { getByText } = render(<TruckCard v={truck} actors={[]} action="Weigh empty truck" />);
+  expect(getByText('QC pending')).toBeTruthy();
+  expect(getByText(/Weigh empty truck/)).toBeTruthy();
+});
