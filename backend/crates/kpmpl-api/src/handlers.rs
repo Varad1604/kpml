@@ -918,6 +918,16 @@ pub async fn list_visits(
                 AND NOT (created_by = 'erp_automation' AND qc_status = 'pending' AND exit_status = 'exited')"));
         }
     }
+    if let Some(work) = q.gate_work.as_deref() {
+        let predicate = match work {
+            "needs_tare" => TARE_PENDING_PREDICATE,
+            "ready_exit" => EXIT_READY_PREDICATE,
+            "waiting_qc" => QC_WAITING_PREDICATE,
+            "awaiting_decision" => "qc_status = 'submitted'",
+            _ => return err(ApiError::new("VALIDATION_FAILED", "Unknown gate work filter.", 422)),
+        };
+        conditions.push(format!("({predicate})"));
+    }
     if let Some(exit_status) = &q.exit_status {
         conditions.push(format!("exit_status = ${}", param_idx));
         params.push(exit_status.clone());
@@ -2204,12 +2214,33 @@ pub async fn get_reference_data(
 // WORK LISTS — trucks of the last few days, not all of DataMan's history
 // ============================================================================
 
-const QC_WAITING_PREDICATE: &str = "qc_status IN ('pending', 'in_progress')";
+const QC_WAITING_PREDICATE: &str = "qc_status = 'pending'
+    AND NOT (created_by = 'erp_automation' AND exit_status = 'exited')";
+fn qc_accepted(status: &str) -> bool {
+    matches!(status, "accepted" | "accepted_with_deduction")
+}
+#[test]
+fn qc_requires_an_accepted_decision() {
+    for status in ["pending", "in_progress", "submitted", "returned", "rejected"] {
+        assert!(require_qc_accepted(status).is_err(), "{status}");
+    }
+    for status in ["accepted", "accepted_with_deduction"] {
+        assert!(require_qc_accepted(status).is_ok(), "{status}");
+    }
+}
+
+fn require_qc_accepted(status: &str) -> Result<(), ApiError> {
+    if qc_accepted(status) {
+        Ok(())
+    } else {
+        Err(ApiError::new("QC_NOT_ACCEPTED", "Wait for an accepted QC decision.", 409))
+    }
+}
 const TARE_PENDING_PREDICATE: &str =
     "exit_status = 'on_premises' AND NULLIF(BTRIM(tare_weight_value), '') IS NULL";
 const EXIT_READY_PREDICATE: &str = "exit_status = 'on_premises'
     AND NULLIF(BTRIM(tare_weight_value), '') IS NOT NULL
-    AND qc_status IN ('accepted', 'accepted_with_deduction', 'rejected')";
+    AND qc_status IN ('accepted', 'accepted_with_deduction')";
 const GRN_PENDING_PREDICATE: &str = "qc_status IN ('accepted', 'accepted_with_deduction')
     AND (grn_status IN ('not_recorded', 'handwritten_recorded')
       OR (grn_status = 'reference_recorded' AND NULLIF(BTRIM(official_grn_ref), '') IS NULL))
@@ -2496,8 +2527,8 @@ pub async fn record_exit(
         return err(gate_rule("This truck has already exited."));
     }
     let qc_status = visit.get::<String, _>("qc_status");
-    if !matches!(qc_status.as_str(), "accepted" | "accepted_with_deduction" | "rejected") {
-        return err(gate_rule("A final QC decision is required before exit."));
+    if let Err(error) = require_qc_accepted(&qc_status) {
+        return err(error);
     }
     let tare: Option<String> = visit.get("tare_weight_value");
     if !tare.as_deref().is_some_and(|value| kg_weight(value).is_ok()) {
@@ -2591,8 +2622,8 @@ pub async fn record_grn(
     if let Err(error) = check_visit_version(&visit, &headers) {
         return err(error);
     }
-    if !matches!(visit.get::<String, _>("qc_status").as_str(), "accepted" | "accepted_with_deduction") {
-        return err(gate_rule("QC must accept the load before a GRN can be recorded."));
+    if let Err(error) = require_qc_accepted(&visit.get::<String, _>("qc_status")) {
+        return err(error);
     }
     let existing_grn: Option<String> = visit.get("official_grn_ref");
     if visit.get::<String, _>("grn_status") == "reference_recorded"
@@ -3006,16 +3037,17 @@ pub async fn get_qc_queue(
                WHERE qi.visit_id = v.id AND qr.outcome = 'returned'
                ORDER BY qr.recorded_at DESC LIMIT 1
            ) rr ON TRUE
-           WHERE {qc_filter} AND (cardinality($2::text[]) = 0 OR v.qc_status = ANY($2))
+           WHERE {qc_filter} AND COALESCE(v.arrived_at, v.created_at) >= $5 AND (cardinality($2::text[]) = 0 OR v.qc_status = ANY($2))
            ORDER BY {} LIMIT $3 OFFSET $4"#, visit_sort_order(q.sort.as_deref().unwrap_or("oldest")));
     let search = q.search.as_deref().unwrap_or("").trim();
     let counts_sql = format!("SELECT qc_status, count(*) FROM receiving_visits v WHERE {QC_QUEUE_VISIT_FILTER} AND ($1 = '' OR strpos(lower(concat_ws(' ', v.vehicle_number, v.official_gate_entry_ref, v.supplier_display_name)), lower($1)) > 0
-                  OR (kpmpl_plate_key($1) <> '' AND strpos(v.vehicle_number_key, kpmpl_plate_key($1)) > 0)) GROUP BY qc_status");
-    let counts = match sqlx::query_as::<_, (String, i64)>(&counts_sql).bind(search).fetch_all(&state.pool).await {
+                  OR (kpmpl_plate_key($1) <> '' AND strpos(v.vehicle_number_key, kpmpl_plate_key($1)) > 0)) AND COALESCE(v.arrived_at, v.created_at) >= $2 GROUP BY qc_status");
+    let start = ist_window_start(chrono::Utc::now(), WORKLIST_DAYS);
+    let counts = match sqlx::query_as::<_, (String, i64)>(&counts_sql).bind(search).bind(start).fetch_all(&state.pool).await {
         Ok(rows) => rows.into_iter().collect(),
         Err(_) => return err(ApiError::new("SERVER_ERROR", "Unable to count the QC queue.", 500)),
     };
-    let rows = match sqlx::query(&sql).bind(search).bind(q.statuses()).bind(q.limit()).bind(offset)
+    let rows = match sqlx::query(&sql).bind(search).bind(q.statuses()).bind(q.limit()).bind(offset).bind(start)
     .fetch_all(&state.pool)
     .await
     {
@@ -4489,7 +4521,7 @@ mod finding_tests {
     }
     #[test]
     fn plate_sort_alias_matches_vehicle() {
-        let mut q = VisitListQuery { search: None, exit_status: None, grn_status: None, page: None, page_size: None, since_days: None, sort: Some("plate".into()) };
+        let mut q = VisitListQuery { gate_work: None, search: None, exit_status: None, grn_status: None, page: None, page_size: None, since_days: None, sort: Some("plate".into()) };
         assert!(check_visit_list_query(&q, &[]).is_ok());
         assert_eq!(visit_sort_order("plate"), visit_sort_order("vehicle"));
         q.sort = Some("unknown".into());
@@ -4509,7 +4541,7 @@ mod finding_tests {
     #[test]
     fn visit_sort_is_allow_listed() {
         // Round 6.2 check 18: only fixed sort keys; anything else is a 400.
-        let mut q = VisitListQuery { search: None, exit_status: None, grn_status: None, page: None, page_size: None, since_days: None, sort: Some("supplier".into()) };
+        let mut q = VisitListQuery { gate_work: None, search: None, exit_status: None, grn_status: None, page: None, page_size: None, since_days: None, sort: Some("supplier".into()) };
         assert!(check_visit_list_query(&q, &[]).is_ok());
         assert_eq!(visit_sort_order("oldest"), "COALESCE(arrived_at, created_at) ASC, id ASC");
         assert_eq!(visit_sort_order("newest"), "COALESCE(arrived_at, created_at) DESC, official_gate_entry_ref ASC");
@@ -6611,7 +6643,19 @@ fn row_to_visit(r: &sqlx::postgres::PgRow) -> Option<ReceivingVisit> {
     } else {
         stored_grn_status
     };
+    let exit_status: String = r.try_get("exit_status").ok()?;
+    let tare_value: Option<String> = r.try_get("tare_weight_value").ok().flatten();
+    let has_tare = tare_value.as_deref().is_some_and(|value| kg_weight(value).is_ok());
+    let recorded_grn = grn_status == "reference_recorded"
+        && official_grn_ref.as_deref().is_some_and(|number| !number.trim().is_empty());
+    let accepted = qc_accepted(&qc_status);
     Some(ReceivingVisit {
+        eligibility: ReceivingEligibility {
+            qc_accepted: accepted,
+            needs_tare: exit_status == "on_premises" && !has_tare,
+            ready_exit: exit_status == "on_premises" && has_tare && accepted,
+            needs_grn: exit_status == "exited" && accepted && !recorded_grn,
+        },
         id: id_uuid.to_string(),
         official_gate_entry_ref: r.try_get("official_gate_entry_ref").ok()?,
         vehicle_number: r.try_get("vehicle_number").ok()?,
@@ -6630,7 +6674,7 @@ fn row_to_visit(r: &sqlx::postgres::PgRow) -> Option<ReceivingVisit> {
         },
         notes: r.try_get("notes").ok().flatten(),
         qc_status,
-        exit_status: r.try_get("exit_status").ok()?,
+        exit_status,
         grn_status,
         official_grn_ref,
         handwritten_grn_ref: r.try_get("handwritten_grn_ref").ok().flatten(),

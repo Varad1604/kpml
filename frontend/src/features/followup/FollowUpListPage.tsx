@@ -25,7 +25,7 @@ type Tab = 'needs_tare' | 'ready_exit' | 'grn_pending' | 'completed';
 /** Shared with the Home counts so a badge always matches its list. */
 // eslint-disable-next-line react-refresh/only-export-components
 export const followUpTests: Record<Tab, (v: ReceivingVisit) => boolean> = {
-  needs_tare: (v) => v.exitStatus === 'on_premises' && !v.tareWeight,
+  needs_tare: (v) => v.eligibility?.needsTare ?? (v.exitStatus === 'on_premises' && !v.tareWeight),
   ready_exit: canRecordExit,
   grn_pending: needsGrn,
   completed: (v) => v.exitStatus === 'exited' && (v.qcStatus === 'rejected' || hasRecordedGrn(v)),
@@ -41,8 +41,8 @@ const tabs: { key: Tab; label: string; test: (v: ReceivingVisit) => boolean; emp
 
 /** What the server filters for each tab; the test above decides the last mile (e.g. "has a tare"). */
 const serverQuery: Record<Tab, Omit<VisitListQuery, 'page' | 'pageSize' | 'sinceDays' | 'search'>> = {
-  needs_tare: { exitStatus: 'on_premises' },
-  ready_exit: { exitStatus: 'on_premises', qcStatus: ['accepted', 'accepted_with_deduction', 'rejected'] },
+  needs_tare: { gateWork: 'needs_tare' },
+  ready_exit: { gateWork: 'ready_exit' },
   grn_pending: { grnStatus: 'official_pending' },
   completed: { exitStatus: 'exited' },
 };

@@ -46,19 +46,19 @@ describe('v0.8.3 Phase 2 rules (mock)', () => {
     expect(result.total).toBe(1);
   });
 
-  it('B-06/B-07: exit needs a QC decision and rejected loads get no GRN', async () => {
+  it('B-06/B-07: exit and GRN require an accepted QC decision', async () => {
     const v = await newVisit();
     await gate((ver) => api.recordTare(v.id, { value: '5000.000' }, o('t1', ver)), v.id);
     await api.login('demo-qc', MOCK_DEMO_PASSWORD);
     await api.submitQc(v.id, readings, o('q1', (await api.getVisit(v.id)).version));
     await expect(gate((ver) => api.recordExit(v.id, { physicalExitAt: new Date().toISOString(), remarks: '', millChecksConfirmed: true }, o('e1', ver)), v.id))
-      .rejects.toMatchObject({ code: 'DOMAIN_RULE', meta: { serverCode: 'QC_NOT_CLEARED' } });
+      .rejects.toMatchObject({ code: 'QC_NOT_ACCEPTED' });
     await expect(gate((ver) => api.recordGrn(v.id, { officialGrnRef: 'G1', verifiedInDataManByStaff: true }, o('g1', ver)), v.id))
       .rejects.toMatchObject({ meta: { serverCode: 'VISIT_NOT_ELIGIBLE' } });
     await api.login('demo-qc', MOCK_DEMO_PASSWORD);
     await api.decideQc(v.id, { outcome: 'rejected', reason: 'Fungus' }, o('d1', (await api.getVisit(v.id)).version));
-    const out = await gate((ver) => api.recordExit(v.id, { physicalExitAt: new Date().toISOString(), remarks: 'Back to supplier', millChecksConfirmed: true }, o('e2', ver)), v.id);
-    expect(out.exitStatus).toBe('exited');
+    await expect(gate((ver) => api.recordExit(v.id, { physicalExitAt: new Date().toISOString(), millChecksConfirmed: true }, o('e2', ver)), v.id))
+      .rejects.toMatchObject({ code: 'QC_NOT_ACCEPTED' });
     await expect(gate((ver) => api.recordGrn(v.id, { officialGrnRef: 'G1', verifiedInDataManByStaff: true }, o('g2', ver)), v.id))
       .rejects.toMatchObject({ message: 'QC rejected this load. A GRN No. is not recorded for a rejected load.' });
   }, 20_000);

@@ -109,9 +109,21 @@ pub struct Quantity {
     pub unit: String, // "kg"
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReceivingEligibility {
+    pub qc_accepted: bool,
+    pub needs_tare: bool,
+    pub ready_exit: bool,
+    pub needs_grn: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
 #[serde(rename_all = "camelCase")]
 pub struct ReceivingVisit {
+    #[serde(default)]
+    #[sqlx(skip)]
+    pub eligibility: ReceivingEligibility,
     pub id: String,
     pub official_gate_entry_ref: String,
     pub vehicle_number: String,
@@ -253,6 +265,7 @@ pub struct PendingGrnReplacement {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VisitListQuery {
+    pub gate_work: Option<String>,
     pub search: Option<String>,
     pub exit_status: Option<String>,
     pub grn_status: Option<String>,

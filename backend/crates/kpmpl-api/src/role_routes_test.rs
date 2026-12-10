@@ -397,7 +397,23 @@ async fn audited_write_role_matrix(pool: PgPool) -> Result<(), Box<dyn std::erro
                 .json(&json!({"physicalExitAt":chrono::Utc::now().to_rfc3339(),"millChecksConfirmed":true}))
                 .await;
             exit.assert_status(StatusCode::CONFLICT);
-            assert!(exit.text().contains("A final QC decision is required"), "{}", exit.text());
+            assert_eq!(exit.json::<Value>()["error"]["code"], "QC_NOT_ACCEPTED");
+            sqlx::query("UPDATE receiving_visits SET qc_status='submitted' WHERE id=$1")
+                .bind(visit_id).execute(&pool).await?;
+            for (route, body) in [
+                ("exit", json!({"physicalExitAt":chrono::Utc::now().to_rfc3339(),"millChecksConfirmed":true})),
+                ("grn-links", json!({"officialGrnRef":"QA-R11-UNDECIDED","verifiedInDataManByStaff":true})),
+            ] {
+                let blocked = server.post(&format!("/api/v1/receiving-visits/{visit_id}/{route}"))
+                    .add_header("cookie", &cookie)
+                    .add_header("x-requested-with", "kpmpl-web")
+                    .add_header("idempotency-key", Uuid::now_v7().to_string())
+                    .add_header("if-match", "2").json(&body).await;
+                blocked.assert_status(StatusCode::CONFLICT);
+                assert_eq!(blocked.json::<Value>()["error"]["code"], "QC_NOT_ACCEPTED");
+            }
+            sqlx::query("UPDATE receiving_visits SET qc_status='pending' WHERE id=$1")
+                .bind(visit_id).execute(&pool).await?;
             if *role == "gate_doc_authority" {
                 let pending_id = Uuid::now_v7();
                 sqlx::query("INSERT INTO receiving_visits
@@ -453,7 +469,7 @@ async fn audited_write_role_matrix(pool: PgPool) -> Result<(), Box<dyn std::erro
                 assert_eq!(overview["gate"]["needsTare"], counts["needsTare"]);
                 assert_eq!(overview["gate"]["grnPending"], counts["grnPending"]);
 
-                let waiting_qc = server.get("/api/v1/receiving-visits?qcStatus=pending&qcStatus=in_progress&sinceDays=7&pageSize=1")
+                let waiting_qc = server.get("/api/v1/receiving-visits?gateWork=waiting_qc&sinceDays=7&pageSize=1")
                     .add_header("cookie", &cookie).await;
                 waiting_qc.assert_status_ok();
                 assert_eq!(waiting_qc.json::<Value>()["data"]["total"], overview["qc"]["awaitingInspection"]);
@@ -1148,13 +1164,15 @@ async fn audited_write_role_matrix(pool: PgPool) -> Result<(), Box<dyn std::erro
                     supplier_display_name, material_display_name, tare_weight_value, qc_status, created_by)
                  VALUES ($1, $2, 'MH12AB1234', 'Supplier', 'Material', '8000', 'rejected', 'fixture')",
             ).bind(rejected).bind(rejected.to_string()).execute(&pool).await?;
-            server.post(&format!("/api/v1/receiving-visits/{rejected}/exit"))
+            let rejected_exit = server.post(&format!("/api/v1/receiving-visits/{rejected}/exit"))
                 .add_header("cookie", &cookie)
                 .add_header("x-requested-with", "kpmpl-web")
                 .add_header("idempotency-key", Uuid::now_v7().to_string())
                 .add_header("if-match", "1")
                 .json(&json!({"physicalExitAt":now,"millChecksConfirmed":true}))
-                .await.assert_status_ok();
+                .await;
+            rejected_exit.assert_status(StatusCode::CONFLICT);
+            assert_eq!(rejected_exit.json::<Value>()["error"]["code"], "QC_NOT_ACCEPTED");
         }
         if *role == "qc" {
             let closed = seed_package_visit(&pool).await?;

@@ -81,6 +81,7 @@ export interface DataManPrefill { status: 'available' | 'not_found' | 'unavailab
 export interface DataManGateEntry { docId: string; gateNo: string; vehicle: string; partyCode: string; supplier?: string | null; material?: string | null; arrivedAt: string | null; exited: boolean; visitId: string | null; gateConfirmed: boolean }
 
 export interface ReceivingVisit {
+  eligibility?: { qcAccepted: boolean; needsTare: boolean; readyExit: boolean; needsGrn: boolean };
   latestQcRevision?: Pick<QcRevision, 'revision' | 'state'> | null;
   dataMan?: DataManPrefill;
   dataManInvoice?: { docId: string; number: string };
@@ -196,6 +197,7 @@ export interface CreateReceivingVisitInput {
 }
 
 export interface VisitListQuery {
+  gateWork?: 'needs_tare' | 'ready_exit' | 'waiting_qc' | 'awaiting_decision';
   search?: string;
   qcStatus?: QcStatus[];
   exitStatus?: ExitStatus;

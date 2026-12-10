@@ -25,11 +25,13 @@ export function readyForPackage(v: ReceivingVisit, allowHandwritten: boolean): b
 }
 
 export function canRecordExit(v: ReceivingVisit): boolean {
+  if (v.eligibility) return v.eligibility.readyExit;
   return v.exitStatus === 'on_premises' && !!v.tareWeight
-    && (v.qcStatus === 'rejected' || QC_ACCEPTED.some((status) => status === v.qcStatus));
+    && QC_ACCEPTED.some((status) => status === v.qcStatus);
 }
 
 export function needsGrn(v: ReceivingVisit): boolean {
+  if (v.eligibility) return v.eligibility.needsGrn;
   return QC_ACCEPTED.some((status) => status === v.qcStatus) && !hasRecordedGrn(v)
     && v.exitStatus === 'exited';
 }

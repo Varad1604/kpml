@@ -18,7 +18,7 @@ afterEach(() => {
   auth.current = null;
 });
 
-it('counts only pending and in-progress inspections as waiting for QC', async () => {
+it('matches the Pending tab count for QC work', async () => {
   auth.current = user(['qc']);
   mocks.qcPage.mockResolvedValue({
     data: [],
@@ -30,7 +30,7 @@ it('counts only pending and in-progress inspections as waiting for QC', async ()
 
   render(<MemoryRouter><HomePage /></MemoryRouter>);
 
-  expect(await screen.findByText('5 waiting')).toBeTruthy();
+  expect(await screen.findByText('3 waiting')).toBeTruthy();
 });
 
 it('reserves visible count badges on the first Home render while counts load', () => {

@@ -1,7 +1,7 @@
 import { Fragment, useMemo, type ReactNode } from 'react';
 import { useAutoRefresh } from '../dataman/DataManBits';
 import { api } from '../../api';
-import { listRecentVisits } from '../../api/listAll';
+import { listRecentVisits, WORK_WINDOW_DAYS } from '../../api/listAll';
 import { useAsync } from '../../hooks/useAsync';
 import { useAuth } from '../../auth/AuthContext';
 import { can } from '../../auth/permissions';
@@ -15,7 +15,7 @@ import { VisitList } from '../receiving/VisitList';
 import { gateViews, type GateViewKey } from '../receiving/views';
 
 const dayName = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kolkata', weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
-const tiles: GateViewKey[] = ['awaiting_qc', 'qc_returned', 'ready_follow_up', 'exited_grn_pending'];
+const tiles: GateViewKey[] = ['awaiting_qc', 'qc_returned', 'needs_tare', 'ready_exit', 'exited_grn_pending'];
 const plural = (n: number, one: string, many: string) => (n === 1 ? one : many);
 
 /** "Record tare for DEMO-GATE-0002" or "… for DEMO-GATE-0002, DEMO-GATE-0004 and 2 more". */
@@ -35,7 +35,7 @@ function refsText(vs: ReceivingVisit[]): ReactNode {
 export function GateDashboardPage() {
   const { user } = useAuth();
   const counts = useAsync(async () => {
-    const res = await Promise.all(tiles.map((t) => api.listVisits({ ...gateViews[t].query, pageSize: 1 })));
+    const res = await Promise.all(tiles.map((t) => api.listVisits({ ...gateViews[t].query, pageSize: 1, sinceDays: WORK_WINDOW_DAYS })));
     return Object.fromEntries(tiles.map((t, i) => [t, res[i]?.total ?? 0])) as Record<GateViewKey, number>;
   }, []);
   const recent = useAsync(() => api.listVisits({ pageSize: 8 }), []);
@@ -50,7 +50,7 @@ export function GateDashboardPage() {
     if (!vs) return null;
     const fu = can(user, 'gate.followup');
     const byAge = (a: ReceivingVisit, b: ReceivingVisit) => a.createdAt.localeCompare(b.createdAt);
-    const needsTare = vs.filter((v) => v.exitStatus === 'on_premises' && !v.tareWeight).sort(byAge);
+    const needsTare = vs.filter((v) => v.eligibility?.needsTare ?? (v.exitStatus === 'on_premises' && !v.tareWeight)).sort(byAge);
     const readyExit = vs.filter(canRecordExit).sort(byAge);
     const returned = vs.filter((v) => v.qcStatus === 'returned').sort(byAge);
     const grn = vs.filter(needsGrn).sort(byAge);
@@ -73,7 +73,8 @@ export function GateDashboardPage() {
   const parts = c ? ([
     ['awaiting_qc', c.awaiting_qc, 'waiting for QC', false],
     ['qc_returned', c.qc_returned, 'returned by QC', false],
-    ['ready_follow_up', c.ready_follow_up, 'ready for tare or exit', true],
+    ['needs_tare', c.needs_tare, 'waiting for tare', true],
+    ['ready_exit', c.ready_exit, 'ready to exit', true],
     ['exited_grn_pending', c.exited_grn_pending, 'waiting for a GRN', true],
   ] as const).filter(([, n]) => n > 0) : [];
 

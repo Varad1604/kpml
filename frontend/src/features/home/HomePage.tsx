@@ -28,7 +28,7 @@ async function loadCounts(user: User, need: Set<CountKey>): Promise<Partial<Reco
   }
   if ((need.has('qcWaiting') || need.has('qcDecide')) && can(user, 'qc.queue.view')) {
     jobs.push(api.qcPage({page: 1, status: 'pending', sort: 'oldest'}).then(({counts}) => {
-      out.qcWaiting = (counts.pending ?? 0) + (counts.in_progress ?? 0);
+      out.qcWaiting = counts.pending ?? 0;
       out.qcDecide = counts.submitted ?? 0;
     }));
   }

@@ -47,9 +47,7 @@ export function QcQueuePage() {
 
   return (
     <>
-      <PageHeader title="QC Queue" description={sort === 'oldest'
-        ? can(user, 'qc.measure') ? 'Oldest truck at the top. Take samples in this order.' : 'Oldest truck at the top. Review decisions in this order.'
-        : undefined} />
+      <PageHeader title="QC Queue" description="Trucks arriving in the last 7 calendar days (IST)."  />
       <ListCard>
         <ListToolbar>
           <Tabs label="QC status" active={tab} onSelect={(k) => setParams((p) => { p.delete('page'); if (k === 'pending') p.delete('tab'); else p.set('tab', k); return p; })}
