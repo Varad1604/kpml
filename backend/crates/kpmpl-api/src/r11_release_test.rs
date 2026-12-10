@@ -10,6 +10,38 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore = "requires disposable PostgreSQL"]
+async fn grn_exception_queue_counts_trucks_and_manager_cannot_resolve(pool: PgPool) -> TestResult {
+    let current = visit(&pool, "pending", None, 0).await?;
+    let older = visit(&pool, "pending", None, 1).await?;
+    sqlx::query("INSERT INTO receiving_grn_exceptions (visit_id,grn_key,grn_ref,state,detected_at)
+        VALUES ($1,'a','A','deferred',now()), ($1,'b','B','pending',now()-interval '8 days'),
+        ($2,'c','C','pending',now()-interval '8 days')")
+        .bind(current).bind(older).execute(&pool).await?;
+    let server = server(&pool);
+    let cookie = login_as(&server, &pool, "exception-manager", "qc_manager").await?;
+    for (suffix, expected) in [("", current), ("?older=true", older)] {
+        let response = server.get(&format!("/api/v1/grn-qc-exceptions{suffix}"))
+            .add_header("cookie", &cookie).await;
+        response.assert_status_ok();
+        let body = response.json::<Value>();
+        assert_eq!(body["data"].as_array().unwrap().len(), 1);
+        assert_eq!(body["data"][0]["visitId"], expected.to_string());
+    }
+    let register = server.get("/api/v1/receiving-visits").add_header("cookie", &cookie).await;
+    register.assert_status_ok();
+    let body = register.json::<Value>();
+    let rows = body["data"]["data"].as_array().unwrap();
+    for (id, class) in [(current, "current"), (older, "older")] {
+        assert!(rows.iter().any(|row| row["id"] == id.to_string() && row["grnQcException"] == class));
+    }
+    write(&server, "/api/v1/grn-qc-exceptions", &cookie, "1",
+        json!({"visitId":current,"grnRef":"A","decision":"hold","reason":"Test resolution denied"}))
+        .await.assert_status(StatusCode::FORBIDDEN);
+    Ok(())
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore = "requires disposable PostgreSQL"]
 async fn imported_visit_opens_when_dataman_has_no_gate_entry(pool: PgPool) -> TestResult {
     let reference = "QA missing gate entry";
     let id: Uuid = sqlx::query_scalar("INSERT INTO receiving_visits
@@ -182,8 +214,8 @@ async fn r11_4_void_reference_cannot_be_attached_again(pool: PgPool) -> TestResu
     let gate = login_as(&server, &pool, "grn-void-gate", "gate").await?;
     let checker = login_as(&server, &pool, "grn-void-checker", "plant_head").await?;
     let id = visit(&pool, "pending", Some("8000"), 5).await?;
-    sqlx::query("INSERT INTO receiving_grn_exceptions(visit_id,grn_key,grn_ref,state)
-        VALUES ($1,kpmpl_grn_key('QA-R11-VOID'),'QA-R11-VOID','deferred')")
+    sqlx::query("INSERT INTO receiving_grn_exceptions(visit_id,grn_key,grn_ref,state,detected_at)
+        VALUES ($1,kpmpl_grn_key('QA-R11-VOID'),'QA-R11-VOID','deferred',now()-interval '5 days')")
         .bind(id).execute(&pool).await?;
     let recent = server.get("/api/v1/grn-qc-exceptions").add_header("cookie", &checker).await;
     recent.assert_status_ok();

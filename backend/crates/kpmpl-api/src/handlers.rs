@@ -975,7 +975,8 @@ pub async fn list_visits(
     let total: i64 = count_query.fetch_one(&state.pool).await.unwrap_or(0);
 
     // Fetch page
-    let data_sql = format!("SELECT * FROM receiving_visits WHERE {} ORDER BY {} LIMIT ${} OFFSET ${}", where_clause, order, param_idx, param_idx + 1);
+    let data_sql = format!("SELECT v.*, {GRN_EXCEPTION_CLASS} AS grn_qc_exception
+        FROM receiving_visits v WHERE {} ORDER BY {} LIMIT ${} OFFSET ${}", where_clause, order, param_idx, param_idx + 1);
     let mut data_query = sqlx::query(&data_sql);
     for p in &params {
         data_query = data_query.bind(p);
@@ -1011,10 +1012,10 @@ pub async fn get_visit(
         Ok(u) => u,
         Err(_) => return err(not_found()),
     };
-    let row = match sqlx::query("SELECT v.*, (
+    let row = match sqlx::query(&format!("SELECT v.*, {GRN_EXCEPTION_CLASS} AS grn_qc_exception, (
         SELECT jsonb_build_object('revision',r.revision,'state',r.state) FROM qc_inspections i
         JOIN qc_revisions r ON r.inspection_id=i.id WHERE i.visit_id=v.id
-        ORDER BY r.revision DESC LIMIT 1) AS latest_revision FROM receiving_visits v WHERE v.id=$1")
+        ORDER BY r.revision DESC LIMIT 1) AS latest_revision FROM receiving_visits v WHERE id=$1"))
         .bind(id_uuid).fetch_optional(&state.pool).await {
         Ok(row) => row,
         Err(_) => return err(ApiError::new("SERVER_ERROR", "Unable to read the visit.", 500)),
@@ -2840,6 +2841,9 @@ pub struct GrnQcResolution {
 #[derive(serde::Deserialize)]
 pub struct GrnQcExceptionQuery { older: Option<bool> }
 
+const GRN_EXCEPTION_CLASS: &str = "(SELECT CASE WHEN older THEN 'older' ELSE 'current' END
+    FROM grn_qc_exception_worklist WHERE visit_id=v.id)";
+
 pub async fn list_grn_qc_exceptions(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -2849,11 +2853,11 @@ pub async fn list_grn_qc_exceptions(
         Ok(user) => user,
         Err(error) => return error,
     };
-    if let Err(error) = authorize(&user, "grn.exception.resolve") { return err(error); }
+    if let Err(error) = authorize(&user, "grn.exception.view") { return err(error); }
     let rows = sqlx::query("SELECT e.visit_id,v.official_gate_entry_ref,v.vehicle_number,e.grn_ref,e.detected_at
-        FROM receiving_grn_exceptions e JOIN receiving_visits v ON v.id=e.visit_id
-        WHERE e.state=$1 ORDER BY e.detected_at,e.visit_id,e.grn_key")
-        .bind(if query.older.unwrap_or(false) { "deferred" } else { "pending" })
+        FROM grn_qc_exception_worklist e JOIN receiving_visits v ON v.id=e.visit_id
+        WHERE e.older=$1 ORDER BY e.detected_at,e.visit_id")
+        .bind(query.older.unwrap_or(false))
         .fetch_all(&state.pool).await;
     match rows {
         Ok(rows) => ok(rows.into_iter().map(|row| json!({
@@ -3170,7 +3174,7 @@ pub async fn get_qc_queue(
          OR (kpmpl_plate_key($1) <> '' AND strpos(v.vehicle_number_key, kpmpl_plate_key($1)) > 0))"
     );
     let sql = format!(
-        r#"SELECT v.*, lr.latest_revision, rr.last_return_reason
+        r#"SELECT v.*, {GRN_EXCEPTION_CLASS} AS grn_qc_exception, lr.latest_revision, rr.last_return_reason
            FROM receiving_visits v
            LEFT JOIN LATERAL (
                SELECT MAX(qr.revision)::bigint AS latest_revision
@@ -6808,6 +6812,7 @@ fn row_to_visit(r: &sqlx::postgres::PgRow) -> Option<ReceivingVisit> {
         && official_grn_ref.as_deref().is_some_and(|number| !number.trim().is_empty());
     let accepted = qc_accepted(&qc_status);
     Some(ReceivingVisit {
+        grn_qc_exception: r.try_get("grn_qc_exception").ok().flatten(),
         plate_override: r.try_get("plate_override").unwrap_or(false),
         plate_override_needs_review: r.try_get("plate_override_needs_review").unwrap_or(false),
         plate_override_requested_by: r.try_get("plate_override_requested_by").ok().flatten(),

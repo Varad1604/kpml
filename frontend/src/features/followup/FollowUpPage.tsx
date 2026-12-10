@@ -9,7 +9,7 @@ import { useAsync } from '../../hooks/useAsync';
 import { useWrite } from '../../hooks/useWrite';
 import { deriveNet, formatDecimal, parseDecimalInput } from '../../domain/decimal';
 import { canRecordExit, hasRecordedGrn, needsGrn, QC_ACCEPTED } from '../../domain/status';
-import { GRN_BEFORE_QC_LABEL, isGrnBeforeQc } from '../../domain/grnBeforeQc';
+import { GRN_BEFORE_QC_LABEL } from '../../domain/grnBeforeQc';
 import type { ReceivingVisit } from '../../domain/types';
 import { formatDateTime, fromIstInput, toIstInput } from '../../lib/format';
 import { Button, ButtonLink } from '../../components/ui/Button';
@@ -97,7 +97,7 @@ function JobTiles({ v, go }: { v: ReceivingVisit; go: (j: Job) => void }) {
   const exitReady = canRecordExit(v);
   const grnRecorded = hasRecordedGrn(v);
   const grnPending = needsGrn(v);
-  const grnBeforeQc = isGrnBeforeQc(v);
+  const grnBeforeQc = v.grnQcException;
   const tiles: { job: Job; icon: typeof Scale; title: string; tone: UiTone; status: string; detail: ReactNode; button?: string; disabled?: boolean }[] = [
     { job: 'tare', icon: Scale, title: 'Weigh empty truck',
       tone: v.tareWeight ? 'done' : v.exitStatus === 'exited' ? 'neutral' : 'action', status: v.tareWeight ? 'Done' : 'To do',

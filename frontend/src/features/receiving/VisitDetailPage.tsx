@@ -7,7 +7,7 @@ import { useState } from 'react';
 import { can, canOverrideOpenPlate } from '../../auth/permissions';
 import { Button, ButtonLink } from '../../components/ui/Button';
 import { Alert } from '../../components/ui/States';
-import { isGrnBeforeQc, GRN_BEFORE_QC_LABEL, GRN_BEFORE_QC_TEXT } from '../../domain/grnBeforeQc';
+import { GRN_BEFORE_QC_LABEL, GRN_BEFORE_QC_TEXT } from '../../domain/grnBeforeQc';
 import { hasRecordedGrn } from '../../domain/status';
 import { api } from '../../api';
 import { TextAreaField } from '../../components/ui/Field';
@@ -81,7 +81,7 @@ export function VisitDetailPage() {
       {qualityWarnings.length > 0 && <Alert tone="warning" title="DataMan data needs review" className="mb-8">
         <ul className="list-disc pl-5">{qualityWarnings.map((warning) => <li key={warning}>{warning}</li>)}</ul>
       </Alert>}
-      {isGrnBeforeQc(v) && <Alert tone="warning" title={GRN_BEFORE_QC_LABEL} className="mb-8">{GRN_BEFORE_QC_TEXT}</Alert>}
+      {v.grnQcException && <Alert tone="warning" title={GRN_BEFORE_QC_LABEL} className="mb-8">{GRN_BEFORE_QC_TEXT}</Alert>}
       {v.gateDuplicateOf && <Alert tone="warning" title="Duplicate gate entry, needs review">Check the existing truck in the register before using this record.</Alert>}
       {v.plateOverrideNeedsReview && (
         <Alert tone="warning" title="Plate override awaiting review" className="mb-8">
@@ -110,7 +110,7 @@ export function VisitDetailPage() {
               {[
                 { stage: 'QC', tag: <QcTag s={status} />, detail: submitted ? <>Latest submitted: revision <span className="font-mono">{submitted.revision}</span></> : readingDetail },
                 { stage: 'Exit', tag: <ExitTag s={v.exitStatus} />, detail: v.physicalExitAt ? <>Out at <span className="font-mono">{formatDateTime(v.physicalExitAt)}</span></> : 'Truck inside' },
-                { stage: 'GRN (DataMan)', tag: <GrnTag s={v.grnStatus} />, detail: hasRecordedGrn(v) ? <>GRN No. <span className="font-mono text-ink">{v.officialGrnRef}</span>, recorded</> : isGrnBeforeQc(v) ? <>DataMan GRN <span className="font-mono text-ink">{v.officialGrnRef}</span> · not recorded until QC accepts</> : v.handwrittenGrnRef ? `Official GRN ${v.pendingGrnReplacement ? `${v.pendingGrnReplacement.officialGrnRef} waiting for approval` : 'pending'} · handwritten GRN ${v.handwrittenGrnRef} · ${v.handwrittenGrnDate}` : 'Not entered yet' },
+                { stage: 'GRN (DataMan)', tag: <GrnTag s={v.grnStatus} />, detail: hasRecordedGrn(v) ? <>GRN No. <span className="font-mono text-ink">{v.officialGrnRef}</span>, recorded</> : v.grnQcException ? <>DataMan GRN <span className="font-mono text-ink">{v.officialGrnRef}</span> · not recorded until QC accepts</> : v.handwrittenGrnRef ? `Official GRN ${v.pendingGrnReplacement ? `${v.pendingGrnReplacement.officialGrnRef} waiting for approval` : 'pending'} · handwritten GRN ${v.handwrittenGrnRef} · ${v.handwrittenGrnDate}` : 'Not entered yet' },
               ].map((r) => (
                 <li key={r.stage} className="grid grid-cols-[128px_minmax(0,1fr)] gap-x-4 gap-y-0.5 border-b border-rule py-2.5 sm:grid-cols-[160px_190px_minmax(0,1fr)]">
                   <span className="text-[15px] text-muted">{r.stage}</span>

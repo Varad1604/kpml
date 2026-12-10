@@ -94,6 +94,7 @@ export interface ReceivingVisit {
   plateOverrideNeedsReview?: boolean;
   plateOverrideRequestedBy?: string;
   eligibility?: { qcAccepted: boolean; needsTare: boolean; readyExit: boolean; needsGrn: boolean };
+  grnQcException?: 'current' | 'older';
   latestQcRevision?: Pick<QcRevision, 'revision' | 'state'> | null;
   dataMan?: DataManPrefill;
   dataManInvoice?: { docId: string; number: string };

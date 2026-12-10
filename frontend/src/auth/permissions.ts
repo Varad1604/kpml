@@ -14,6 +14,7 @@ export type Capability =
   | 'receiving.create'
   | 'receiving.edit'
   | 'grn.exception.resolve'
+  | 'grn.exception.view'
   | 'gate.followup'      // tare, physical exit, GRN reference
   | 'qc.queue.view'
   | 'qc.measure'
@@ -39,7 +40,7 @@ export type Capability =
 
 // The Rust API embeds the same role-matrix.json file.
 const UI_CAPABILITIES: readonly Capability[] = [
-  'receiving.view', 'receiving.create', 'receiving.edit', 'gate.followup', 'grn.exception.resolve', 'qc.queue.view', 'qc.measure', 'qc.decide', 'overview.view',
+  'receiving.view', 'receiving.create', 'receiving.edit', 'gate.followup', 'grn.exception.resolve', 'grn.exception.view', 'qc.queue.view', 'qc.measure', 'qc.decide', 'overview.view',
   'docs.prepare', 'docs.submit', 'ho.inbox', 'ho.review', 'erp.reminder', 'erp.confirm', 'erp.plant_head_approval', 'erp.purchase_voucher', 'erp.final_posting',
   'accounting.inbox', 'accounting.review', 'accounting.approve', 'accounting.post', 'docs.return', 'receiving.csv', 'docs.read', 'admin.users',
 ];
@@ -90,6 +91,7 @@ export const capabilityLabels: Record<Capability, BiLabel> = {
   'receiving.create': { en: 'Create receiving visit', mr: 'नवीन आवक नोंद करा' },
   'receiving.edit': { en: 'Correct Gate details (with reason)', mr: 'गेट तपशील दुरुस्त करा (कारणासह)' },
   'grn.exception.resolve': { en: 'Resolve GRN before QC exceptions', mr: 'QC पूर्वीच्या GRN अपवादांचे निराकरण करा' },
+  'grn.exception.view': { en: 'View GRN before QC exceptions', mr: 'QC पूर्वीचे GRN अपवाद पहा' },
   'gate.followup': { en: 'Record tare, exit and GRN reference', mr: 'रिकामे वजन, बाहेर जाणे आणि GRN संदर्भ नोंदवा' },
   'qc.queue.view': { en: 'View QC queue', mr: 'QC रांग पाहा' },
   'qc.measure': { en: 'Enter QC readings', mr: 'QC मोजमाप नोंदवा' },

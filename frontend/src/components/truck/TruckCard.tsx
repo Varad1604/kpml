@@ -8,7 +8,7 @@ import { StatusChip } from '../ui/StatusChip';
 import { toneClasses, type UiTone } from '../ui/tone';
 import { stageLabel, truckStage, truckTone, type Actor } from './truckStage';
 import { cn } from '../ui/cn';
-import { isGrnBeforeQc, GRN_BEFORE_QC_LABEL } from '../../domain/grnBeforeQc';
+import { GRN_BEFORE_QC_LABEL } from '../../domain/grnBeforeQc';
 import { normalizePlate } from '../../domain/plate';
 import { dataQualityWarnings, displayValue } from '../../domain/dataQuality';
 
@@ -62,7 +62,7 @@ export function TruckCard({ v, to, actors, chip, action, extra }: {
       </div>
       <div className="flex flex-wrap items-center gap-3 lg:justify-end">
         <StatusChip tone={tone}>{label}</StatusChip>{' '}
-        {isGrnBeforeQc(v) && <><StatusChip tone="problem">{GRN_BEFORE_QC_LABEL}</StatusChip>{' '}</>}
+        {v.grnQcException && <><StatusChip tone="problem">{GRN_BEFORE_QC_LABEL}</StatusChip>{' '}</>}
         {action && <span className="text-[16px] font-semibold text-brand-700 group-hover:underline">{action} <span aria-hidden>→</span></span>}
       </div>
     </div>

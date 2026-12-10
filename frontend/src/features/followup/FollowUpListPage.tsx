@@ -8,7 +8,7 @@ import { L } from '../../lib/i18n';
 import { listAllVisits, listRecentVisits, WORK_WINDOW_DAYS } from '../../api/listAll';
 import { useAsync } from '../../hooks/useAsync';
 import { canRecordExit, hasRecordedGrn, needsGrn } from '../../domain/status';
-import { GRN_BEFORE_QC_LABEL, isGrnBeforeQc } from '../../domain/grnBeforeQc';
+import { GRN_BEFORE_QC_LABEL } from '../../domain/grnBeforeQc';
 import type { ReceivingVisit, VisitCounts, VisitListQuery } from '../../domain/types';
 import { ListCard, ListToolbar, PageHeader, TextButton } from '../../components/ui/Layout';
 import { TruckCard, TruckCardList } from '../../components/truck/TruckCard';
@@ -123,7 +123,7 @@ export function FollowUpListPage() {
               {rows.slice(0, shown).map((v) => {
                 const net = deriveNet(v.grossWeight, v.tareWeight);
                 const step = tab === 'ready_exit' ? 'Let truck out' : nextStep(v);
-                const grnBeforeQc = isGrnBeforeQc(v);
+                const grnBeforeQc = v.grnQcException;
                 return (
                   <li key={v.id}>
                     <TruckCard v={v} actors={actors} to={`/gate/follow-up/${v.id}${tabJob[tab] ? `?do=${tabJob[tab]}` : ''}`} action={step.startsWith('Waiting') ? undefined : step}
@@ -132,7 +132,7 @@ export function FollowUpListPage() {
                           {v.tareWeight && <span>Empty <span className="font-mono">{formatDecimal(v.tareWeight.value)} kg</span></span>}
                           {net && <span>Net <span className="font-mono font-semibold">{formatDecimal(net)} kg</span></span>}
                           {hasRecordedGrn(v) && <span>GRN <span className="font-mono">{v.officialGrnRef}</span></span>}
-                          {grnBeforeQc && <span>DataMan GRN <span className="font-mono">{v.officialGrnRef}</span> <StatusChip tone="waiting" size="sm">{GRN_BEFORE_QC_LABEL}</StatusChip></span>}
+                          {grnBeforeQc && <span><StatusChip tone="waiting" size="sm">{GRN_BEFORE_QC_LABEL}</StatusChip></span>}
                           {v.handwrittenGrnRef && !v.officialGrnRef && <span>Official GRN pending</span>}
                         </p>
                       )} />
