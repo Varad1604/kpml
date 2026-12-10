@@ -9,5 +9,6 @@ it('offers the queues assigned to each role without duplicating combined-role li
     { label: 'Gate queue', to: '/gate' },
     { label: 'Document packages', to: '/documents' },
     { label: 'GRN approvals', to: '/approvals/grn-replacements' },
+    { label: 'Plate override approvals', to: '/approvals/plate-overrides' },
   ]);
 });

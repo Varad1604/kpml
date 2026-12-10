@@ -298,6 +298,7 @@ export function createHttpAdapter(deps: HttpAdapterDeps): ReceivingApi {
     listGrnQcExceptions: (older) => call<GrnQcException[]>('GET', older ? '/grn-qc-exceptions?older=true' : '/grn-qc-exceptions'),
     resolveGrnQcException: (input, opts) => call<{ state: string }>('POST', '/grn-qc-exceptions', { json: input, idempotencyKey: opts.idempotencyKey }),
     listGrnReplacementApprovals: () => call<ReceivingVisit[]>('GET', '/grn-replacement-approvals'),
+    listPlateOverrideApprovals: () => call<ReceivingVisit[]>('GET', '/plate-override-approvals'),
     listDataManGateEntries: () => call<DataManGateEntry[]>('GET', '/erp/gate-entries/recent'),
     getGatePrefill: (docId) => call<DataManPrefillData>('GET', `/erp/prefill/gate/${enc(docId)}`, { timeoutMs: 12_000 }),
 

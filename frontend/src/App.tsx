@@ -23,6 +23,7 @@ import { HomePage } from './features/home/HomePage';
 import { NotFound } from './features/placeholders/NotFound';
 import { GrnQcExceptionsPage } from './features/receiving/GrnQcExceptionsPage';
 import { GrnApprovalsPage } from './features/approvals/GrnApprovalsPage';
+import { PlateOverrideApprovalsPage } from './features/approvals/PlateOverrideApprovalsPage';
 
 /**
  * Hash routing keeps the prototype hostable as static files without server rewrites.
@@ -41,6 +42,7 @@ export const routes = [
         { path: 'gate/follow-up', element: <RequireCap cap="gate.followup"><FollowUpListPage /></RequireCap> },
         { path: 'gate/follow-up/:id', element: <RequireCap cap="gate.followup"><FollowUpPage /></RequireCap> },
         { path: 'approvals/grn-replacements', element: <RequireCap cap="erp.plant_head_approval"><GrnApprovalsPage /></RequireCap> },
+        { path: 'approvals/plate-overrides', element: <RequireCap cap="plate.override.view"><PlateOverrideApprovalsPage /></RequireCap> },
         { path: 'receiving/grn-qc-exceptions', element: <RequireCap cap="grn.exception.view"><GrnQcExceptionsPage /></RequireCap> },
         { path: 'receiving', element: <RequireCap cap="receiving.view"><ReceivingRegisterPage /></RequireCap> },
         { path: 'receiving/new', element: <RequireCap cap="receiving.create"><NewReceivingPage /></RequireCap> },

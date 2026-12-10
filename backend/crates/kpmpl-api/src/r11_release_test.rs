@@ -10,6 +10,30 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore = "requires disposable PostgreSQL"]
+async fn only_plate_approver_roles_can_list_pending_overrides(pool: PgPool) -> TestResult {
+    let pending = visit(&pool, "pending", None, 0).await?;
+    visit(&pool, "pending", None, 0).await?;
+    sqlx::query("UPDATE receiving_visits SET plate_override=true, plate_override_needs_review=true,
+        plate_override_requested_by='fixture' WHERE id=$1")
+        .bind(pending).execute(&pool).await?;
+    let server = server(&pool);
+    for (role, allowed) in [("gate_doc_authority", true), ("admin", true), ("gate_doc", false), ("qc_manager", false)] {
+        let cookie = login_as(&server, &pool, role, role).await?;
+        let response = server.get("/api/v1/plate-override-approvals").add_header("cookie", &cookie).await;
+        if allowed {
+            response.assert_status_ok();
+            let body = response.json::<Value>();
+            assert_eq!(body["data"].as_array().unwrap().len(), 1);
+            assert_eq!(body["data"][0]["id"], pending.to_string());
+        } else {
+            response.assert_status(StatusCode::FORBIDDEN);
+        }
+    }
+    Ok(())
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore = "requires disposable PostgreSQL"]
 async fn grn_exception_queue_counts_trucks_and_manager_cannot_resolve(pool: PgPool) -> TestResult {
     let current = visit(&pool, "pending", None, 0).await?;
     let older = visit(&pool, "pending", None, 1).await?;

@@ -50,6 +50,7 @@ export interface ReceivingApi {
   listGrnQcExceptions?(older?: boolean): Promise<GrnQcException[]>;
   resolveGrnQcException?(input: { visitId: string; grnRef: string; decision: 'hold' | 'void'; reason: string }, opts: WriteOptions): Promise<{ state: string }>;
   listGrnReplacementApprovals(): Promise<ReceivingVisit[]>;
+  listPlateOverrideApprovals(): Promise<ReceivingVisit[]>;
   /** Zero typing: DataMan gate entries for the New truck picker (live only; absent in mock). */
   listDataManGateEntries?(): Promise<DataManGateEntry[]>;
   /** Zero typing: every value for one DataMan gate entry. */

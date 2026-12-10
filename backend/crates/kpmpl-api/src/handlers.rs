@@ -1752,6 +1752,27 @@ async fn record_plate_format_override(
 #[derive(serde::Deserialize)]
 pub struct PlateOverrideApproval { reason: String }
 
+pub async fn list_plate_override_approvals(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Response {
+    let user = match require_user(State(state.clone()), headers).await {
+        Ok(user) => user,
+        Err(error) => return error,
+    };
+    if !can_override_open_plate(&user) {
+        return err(forbidden());
+    }
+    match sqlx::query("SELECT * FROM receiving_visits
+        WHERE plate_override_needs_review AND voided_at IS NULL AND gate_duplicate_of IS NULL
+        ORDER BY created_at, id")
+        .fetch_all(&state.pool).await
+    {
+        Ok(rows) => ok(rows.iter().filter_map(row_to_visit).collect::<Vec<_>>()),
+        Err(_) => err(accounting_database_error()),
+    }
+}
+
 pub async fn approve_plate_override(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,

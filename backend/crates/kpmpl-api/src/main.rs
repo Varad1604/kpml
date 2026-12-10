@@ -499,6 +499,7 @@ pub(crate) fn api_routes() -> Router<Arc<AppState>> {
         // Receiving (§5.2)
         .route("/receiving-visits", get(handlers::list_visits).post(handlers::create_visit))
         .route("/receiving-visits/counts", get(handlers::visit_counts))
+        .route("/plate-override-approvals", get(handlers::list_plate_override_approvals))
         .route("/receiving-visits/{id}", get(handlers::get_visit).patch(handlers::correct_visit))
         .route("/receiving-visits/{id}/timeline", get(handlers::get_timeline))
         .route("/reference-data/receiving", get(handlers::get_reference_data))

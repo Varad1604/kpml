@@ -15,6 +15,7 @@ export type Capability =
   | 'receiving.edit'
   | 'grn.exception.resolve'
   | 'grn.exception.view'
+  | 'plate.override.view'
   | 'gate.followup'      // tare, physical exit, GRN reference
   | 'qc.queue.view'
   | 'qc.measure'
@@ -62,6 +63,7 @@ export function canOverrideOpenPlate(user: User | null): boolean {
 }
 
 export function can(user: User | null, cap: Capability): boolean {
+  if (cap === 'plate.override.view') return canOverrideOpenPlate(user);
   if (cap === 'overview.view' && user?.overviewAllowed !== undefined) return user.active && user.overviewAllowed;
   return !!user && user.active !== false && user.roles.some((r) => capsFor(r)?.includes(cap));
 }
@@ -92,6 +94,7 @@ export const capabilityLabels: Record<Capability, BiLabel> = {
   'receiving.edit': { en: 'Correct Gate details (with reason)', mr: 'गेट तपशील दुरुस्त करा (कारणासह)' },
   'grn.exception.resolve': { en: 'Resolve GRN before QC exceptions', mr: 'QC पूर्वीच्या GRN अपवादांचे निराकरण करा' },
   'grn.exception.view': { en: 'View GRN before QC exceptions', mr: 'QC पूर्वीचे GRN अपवाद पहा' },
+  'plate.override.view': { en: 'View plate override approvals', mr: 'वाहन क्रमांक मंजुरी पहा' },
   'gate.followup': { en: 'Record tare, exit and GRN reference', mr: 'रिकामे वजन, बाहेर जाणे आणि GRN संदर्भ नोंदवा' },
   'qc.queue.view': { en: 'View QC queue', mr: 'QC रांग पाहा' },
   'qc.measure': { en: 'Enter QC readings', mr: 'QC मोजमाप नोंदवा' },

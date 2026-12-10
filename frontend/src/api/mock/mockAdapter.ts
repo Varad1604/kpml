@@ -368,6 +368,11 @@ export const mockAdapter: ReceivingApi = {
     const db = load();
     return clone(db.visits.filter((visit) => !!visit.pendingGrnReplacement));
   },
+  async listPlateOverrideApprovals() {
+    await delay();
+    requireCap('plate.override.view');
+    return clone(load().visits.filter(visit => visit.plateOverrideNeedsReview));
+  },
 
   async getVisitCounts(days = 7): Promise<VisitCounts> {
     await delay();
