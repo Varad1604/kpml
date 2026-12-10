@@ -97,7 +97,10 @@ export function ReceivingRegisterPage() {
     <>
       <PageHeader
         title="Receiving Register"
-        actions={can(user, 'receiving.create') && <ButtonLink to="/receiving/new">New receiving</ButtonLink>}
+        actions={<>
+          {can(user, 'grn.exception.resolve') && <ButtonLink to="/receiving/grn-qc-exceptions" variant="secondary">GRN before QC exceptions</ButtonLink>}
+          {can(user, 'receiving.create') && <ButtonLink to="/receiving/new">New receiving</ButtonLink>}
+        </>}
       />
 
       <ListCard>

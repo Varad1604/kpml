@@ -1198,7 +1198,9 @@ fn live_receiving_fields(visit: &mut ReceivingVisit, dm: &serde_json::Value) {
     fn value(field: &serde_json::Value) -> Option<String> {
         field.as_str().map(str::trim).filter(|field| !field.is_empty()).map(str::to_owned)
     }
-    if let Some(vehicle) = value(&dm["entry"]["vehicle"]) { visit.vehicle_number = vehicle; }
+    if !visit.plate_override {
+        if let Some(vehicle) = value(&dm["entry"]["vehicle"]) { visit.vehicle_number = kpmpl_domain::plate_key(&vehicle); }
+    }
     // Supplier name from the party master; the party code only if the master has no name.
     if let Some(supplier) = value(&dm["entry"]["supplier"]) {
         let code = value(&dm["entry"]["partyCode"]).unwrap_or_default();
@@ -2198,6 +2200,7 @@ pub async fn get_reference_data(
 // ============================================================================
 
 const QC_WAITING_PREDICATE: &str = "qc_status = 'pending'
+    AND NOT kpmpl_grn_exception_blocks(id, NULL)
     AND NOT (created_by = 'erp_automation' AND exit_status = 'exited')";
 fn qc_accepted(status: &str) -> bool {
     matches!(status, "accepted" | "accepted_with_deduction")
@@ -2651,6 +2654,11 @@ pub async fn record_grn(
                 Ok(date) if date >= arrival_day && date <= today => date,
                 _ => return err(accounting_field_error("handwrittenGrnDate", &format!("Enter the date on the handwritten GRN, {window}."))),
             };
+            match grn_exception_blocks(&mut tx, id_uuid, Some(&reference)).await {
+                Ok(false) => {}
+                Ok(true) => return err(grn_exception_error()),
+                Err(error) => return err(error),
+            }
             // Round 10 R9-1 (c): unique across handwritten and official GRNs per financial year.
             if let Err(error) = check_grn_unique(&mut tx, id_uuid, fy, &reference, "handwrittenGrnRef").await {
                 return err(error);
@@ -2675,6 +2683,11 @@ pub async fn record_grn(
             // Round 10 R8-1: plain ASCII only, and something left to compare on.
             if let Err(error) = check_grn_text("officialGrnRef", &official_grn_ref) {
                 return err(error);
+            }
+            match grn_exception_blocks(&mut tx, id_uuid, Some(reference)).await {
+                Ok(false) => {}
+                Ok(true) => return err(grn_exception_error()),
+                Err(error) => return err(error),
             }
             // Round 10 R9-1 (e): an official GRN over a handwritten GRN needs a reason and a
             // Document Authority's approval; it is held as a pending replacement until then.
@@ -2768,6 +2781,102 @@ pub async fn record_grn(
         return err(accounting_database_error());
     }
     replay_idempotent_response(status, &body)
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GrnQcResolution {
+    visit_id: Uuid,
+    grn_ref: String,
+    decision: String,
+    reason: String,
+}
+
+pub async fn list_grn_qc_exceptions(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Response {
+    let user = match require_user(State(state.clone()), headers).await {
+        Ok(user) => user,
+        Err(error) => return error,
+    };
+    if let Err(error) = authorize(&user, "grn.exception.resolve") { return err(error); }
+    let rows = sqlx::query("SELECT e.visit_id,v.official_gate_entry_ref,v.vehicle_number,e.grn_ref,e.detected_at
+        FROM receiving_grn_exceptions e JOIN receiving_visits v ON v.id=e.visit_id
+        WHERE e.state='pending' ORDER BY e.detected_at,e.visit_id,e.grn_key")
+        .fetch_all(&state.pool).await;
+    match rows {
+        Ok(rows) => ok(rows.into_iter().map(|row| json!({
+            "visitId":row.get::<Uuid,_>("visit_id"),
+            "gateEntry":row.get::<String,_>("official_gate_entry_ref"),
+            "vehicle":row.get::<String,_>("vehicle_number"),
+            "grnRef":row.get::<String,_>("grn_ref"),
+            "detectedAt":row.get::<chrono::DateTime<chrono::Utc>,_>("detected_at")
+        })).collect::<Vec<_>>()),
+        Err(_) => err(accounting_database_error()),
+    }
+}
+
+pub async fn resolve_grn_qc_exception(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    ApiJson(input): ApiJson<GrnQcResolution>,
+) -> Response {
+    let user = match require_user(State(state.clone()), headers.clone()).await {
+        Ok(user) => user,
+        Err(error) => return error,
+    };
+    if let Err(error) = authorize(&user, "grn.exception.resolve") { return err(error); }
+    let (path, key) = match check_write_headers(&Method::POST, &headers) {
+        Ok((path, Some(key))) => (path, key),
+        Ok(_) => return err(accounting_field_error("idempotencyKey", "Provide an Idempotency-Key.")),
+        Err(error) => return err(error),
+    };
+    let next = match input.decision.as_str() {
+        "hold" => "held",
+        "void" => "void",
+        _ => return err(accounting_field_error("decision", "Choose Hold GRN or Void GRN.")),
+    };
+    let reason = match clean_text(&input.reason, 10, 300, false) {
+        Ok(reason) => reason,
+        Err(message) => return err(accounting_field_error("reason", &message)),
+    };
+    let Ok(mut tx) = state.pool.begin().await else { return err(accounting_database_error()) };
+    if let Err(error) = lock_gate_visit(&mut tx, input.visit_id, &HeaderMap::new()).await { return err(error); }
+    match idempotency_check(&mut *tx, &user.id, "POST", &path, &key).await {
+        Ok(Some((status, body))) => return replay_idempotent_response(status, &body),
+        Ok(None) => {}
+        Err(error) => return err(error),
+    }
+    let updated = sqlx::query("UPDATE receiving_grn_exceptions SET state=$3, reason=$4, resolved_by=$5, resolved_at=now()
+        WHERE visit_id=$1 AND grn_key=kpmpl_grn_key($2) AND state='pending'")
+        .bind(input.visit_id).bind(&input.grn_ref).bind(next).bind(&reason).bind(&user.id)
+        .execute(&mut *tx).await;
+    match updated {
+        Ok(result) if result.rows_affected() == 0 => return err(gate_rule("This GRN exception has already been resolved.")),
+        Ok(_) => {}
+        Err(_) => return err(accounting_database_error()),
+    }
+    let detail = format!("GRN {} marked {next}. Reason: {reason}", input.grn_ref);
+    if add_timeline_event_tx(&mut tx, Some(&input.visit_id), None, &user.display_name,
+        "grn_exception_resolved", Some(&detail), "app").await.is_err() {
+        return err(accounting_database_error());
+    }
+    let body = json!({"data":{"state":next}}).to_string();
+    if let Err(error) = idempotency_store(&mut *tx, &user.id, "POST", &path, &key, 200, &body).await {
+        return err(error);
+    }
+    if tx.commit().await.is_err() { return err(accounting_database_error()); }
+    replay_idempotent_response(200, &body)
+}
+
+async fn grn_exception_blocks(tx: &mut sqlx::PgConnection, id: Uuid, reference: Option<&str>) -> Result<bool, ApiError> {
+    sqlx::query_scalar("SELECT kpmpl_grn_exception_blocks($1,$2)")
+        .bind(id).bind(reference).fetch_one(tx).await.map_err(|_| accounting_database_error())
+}
+
+fn grn_exception_error() -> ApiError {
+    ApiError::new("GRN_EXCEPTION_BLOCKED", "Resolve the GRN before QC exception or use a fresh GRN after QC acceptance.", 409)
 }
 
 /// GET /grn-replacement-approvals — pending GRN replacement requests for existing approvers.
@@ -2872,6 +2981,12 @@ pub async fn decide_grn_replacement(
     let fy: i32 = visit.try_get("grn_fy").unwrap_or_else(|_| kpmpl_domain::financial_year(now));
     let note_text = note.as_deref().map(|n| format!(" Note: {n}")).unwrap_or_default();
     let (saved, action, detail, audit_action) = if approve {
+        if let Err(error) = require_qc_accepted(&visit.get::<String, _>("qc_status")) { return err(error); }
+        match grn_exception_blocks(&mut tx, id_uuid, Some(&requested)).await {
+            Ok(false) => {}
+            Ok(true) => return err(grn_exception_error()),
+            Err(error) => return err(error),
+        }
         let existing: Option<String> = visit.get("official_grn_ref");
         if visit.get::<String, _>("grn_status") == "reference_recorded" && existing.as_deref().is_some_and(|v| !v.trim().is_empty()) {
             return err(gate_rule("An official GRN is already recorded for this truck."));
@@ -2977,6 +3092,7 @@ impl WorkListQuery {
 }
 
 const QC_QUEUE_VISIT_FILTER: &str = r#"v.qc_status IN ('pending', 'in_progress', 'submitted', 'returned')
+             AND NOT kpmpl_grn_exception_blocks(v.id, NULL)
              AND NOT (
                  v.created_by = 'erp_automation' AND v.qc_status = 'pending'
                  AND v.exit_status = 'on_premises'
@@ -3124,6 +3240,11 @@ pub async fn submit_qc(
         || !matches!(visit.get::<String, _>("qc_status").as_str(), "pending" | "in_progress" | "returned")
     {
         return err(gate_rule("QC readings can only be changed while the truck is on the premises and QC is open."));
+    }
+    match grn_exception_blocks(&mut tx, visit_uuid, None).await {
+        Ok(false) => {}
+        Ok(true) => return err(grn_exception_error()),
+        Err(error) => return err(error),
     }
     if !matches!(input.intent.as_str(), "draft" | "submit") {
         return err(accounting_field_error("intent", "Choose draft or submit."));
@@ -3300,7 +3421,7 @@ pub async fn get_qc_review_queue(
         return err(error);
     }
     let rows = sqlx::query(
-        "SELECT * FROM receiving_visits WHERE qc_status = 'submitted' ORDER BY created_at ASC",
+        "SELECT * FROM receiving_visits WHERE qc_status = 'submitted' AND NOT kpmpl_grn_exception_blocks(id, NULL) ORDER BY created_at ASC",
     )
     .fetch_all(&state.pool)
     .await
@@ -3406,6 +3527,11 @@ pub async fn review_qc(
         None => return err(not_found()),
     };
 
+    match grn_exception_blocks(&mut tx, visit_id_uuid, None).await {
+        Ok(false) => {}
+        Ok(true) => return err(grn_exception_error()),
+        Err(error) => return err(error),
+    }
     // If-Match carries the VISIT version
     let expected_version = headers.get("If-Match").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<i64>().ok());
     if let Some(ev) = expected_version {
@@ -4557,8 +4683,10 @@ async fn eligible_package_supplier(
     }
     let visits: Vec<(String, String, String, bool, bool)> = sqlx::query_as(
         "SELECT supplier_display_name, qc_status, exit_status,
-            grn_status='reference_recorded' AND NULLIF(trim(official_grn_ref),'') IS NOT NULL,
+            grn_status='reference_recorded' AND NULLIF(trim(official_grn_ref),'') IS NOT NULL
+              AND NOT kpmpl_grn_exception_blocks(id,official_grn_ref),
             grn_status='handwritten_recorded' AND NULLIF(trim(handwritten_grn_ref),'') IS NOT NULL
+              AND NOT kpmpl_grn_exception_blocks(id,handwritten_grn_ref)
          FROM receiving_visits WHERE id = ANY($1) ORDER BY id FOR UPDATE",
     ).bind(&ids).fetch_all(&mut *tx).await.map_err(|_| accounting_database_error())?;
     if visits.len() != ids.len() || visits.iter().any(|(_, qc, exit, ..)|

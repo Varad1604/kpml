@@ -80,6 +80,14 @@ export interface DataManPrefillData {
 export interface DataManPrefill { status: 'available' | 'not_found' | 'unavailable'; data: DataManPrefillData | null }
 export interface DataManGateEntry { docId: string; gateNo: string; vehicle: string; partyCode: string; supplier?: string | null; material?: string | null; arrivedAt: string | null; exited: boolean; visitId: string | null; gateConfirmed: boolean }
 
+export interface GrnQcException {
+  visitId: string;
+  gateEntry: string;
+  vehicle: string;
+  grnRef: string;
+  detectedAt: string;
+}
+
 export interface ReceivingVisit {
   gateDuplicateOf?: string;
   plateOverride?: boolean;

@@ -415,6 +415,34 @@ async fn audited_write_role_matrix(pool: PgPool) -> Result<(), Box<dyn std::erro
             sqlx::query("UPDATE receiving_visits SET qc_status='pending' WHERE id=$1")
                 .bind(visit_id).execute(&pool).await?;
             if *role == "gate_doc_authority" {
+                for (decision, expected) in [("hold", "held"), ("void", "void")] {
+                    let id = Uuid::now_v7();
+                    sqlx::query("INSERT INTO receiving_visits
+                        (id,official_gate_entry_ref,vehicle_number,supplier_display_name,material_display_name,created_by)
+                        VALUES ($1,$2,'MH04HD8740','Supplier','Material','fixture')")
+                        .bind(id).bind(format!("QA-R11-GRN-{id}")).execute(&pool).await?;
+                    sqlx::query("INSERT INTO receiving_grn_exceptions (visit_id,grn_key,grn_ref)
+                        VALUES ($1,kpmpl_grn_key('QA-R11-EARLY'),'QA-R11-EARLY')")
+                        .bind(id).execute(&pool).await?;
+                    let listed = server.get("/api/v1/grn-qc-exceptions").add_header("cookie", &cookie).await;
+                    listed.assert_status_ok();
+                    assert!(listed.json::<Value>()["data"].as_array().unwrap()
+                        .iter().any(|entry| entry["visitId"] == id.to_string()));
+                    let resolve = |reason: &str| {
+                        server.post("/api/v1/grn-qc-exceptions")
+                            .add_header("cookie", &cookie)
+                            .add_header("x-requested-with", "kpmpl-web")
+                            .add_header("idempotency-key", Uuid::now_v7().to_string())
+                            .json(&json!({"visitId":id,"grnRef":"QA-R11-EARLY","decision":decision,"reason":reason}))
+                    };
+                    resolve("short").await.assert_status(StatusCode::UNPROCESSABLE_ENTITY);
+                    let resolved = resolve("Reviewed with the receiving supervisor.").await;
+                    resolved.assert_status_ok();
+                    assert_eq!(resolved.json::<Value>()["data"]["state"], expected);
+                    let block: bool = sqlx::query_scalar("SELECT kpmpl_grn_exception_blocks($1,'QA-R11-EARLY')")
+                        .bind(id).fetch_one(&pool).await?;
+                    assert_eq!(block, decision == "void");
+                }
                 let stamp = Uuid::now_v7().simple().to_string();
                 let first_ref = format!("QA-R11-{stamp}");
                 let second_ref = format!("qa r11 {stamp}");
