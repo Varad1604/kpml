@@ -4,8 +4,8 @@ Production cutover requires explicit approval. Record the host, database, candid
 
 ## Backup and dry run
 
-1. Retain the exact running API executable and frontend bundle with SHA-256 hashes. Health currently labels the running build 24d54e800fac, but its artifacts include later working-tree fixes. Save the binaries themselves.
-2. Take a PostgreSQL custom-format pg_dump and a document-store snapshot. Store them with the previous artifacts and manifest under D:/kpmpl/backup/round11/<UTC timestamp>/ on production, or .run-round10/backups/round11/<UTC timestamp>/ on this portable host. Copy an encrypted set to the mill's approved off-machine backup repository. Record the actual destination and verify the copy's SHA-256 and accessibility before cutover.
+1. Retain the exact running API executable (`kpmpl-api.exe`) and frontend bundle (`dist/`) with SHA-256 hashes. Health currently labels the running build `24d54e800fac`, but its artifacts include later working-tree fixes. Save the binaries themselves.
+2. Before migrating, take a PostgreSQL custom-format dump (`pg_dump -Fc`) of the production DB and a document-store snapshot. Compute the SHA-256 hash of the dump, verify the archive with `pg_restore --list`, and store them with the previous API exe and frontend bundle under `D:/kpmpl/backup/round11/<UTC timestamp>/` on production (or `.run-round10/backups/round11/<UTC timestamp>/` on this portable host). Copy an encrypted set (dump, API exe, and frontend bundle) to an off-machine backup location. Record the actual destination and verify the off-machine copy's SHA-256 and accessibility before cutover.
 3. Restore the database dump to a disposable database or separate cluster. Use a separate document path and an unreachable DataMan address without production credentials. Run round11-grn-preflight.sql and retain its output.
 4. Start the candidate against the copy. SQLx applies migrations in this order:
    - 20261210000001_r11_gate_duplicates.sql adds normalized active uniqueness and review flags.
@@ -16,11 +16,18 @@ Production cutover requires explicit approval. Record the host, database, candid
 
 ## Approved cutover
 
-1. Pause application writes. Refresh the backup and the preflight counts. Investigate a mismatch before starting the candidate. Exclude truck 6992 from any write-based smoke checks.
-2. Build from the reviewed branch tip. Set KPMPL_BUILD_SHA to the full commit SHA for the API and frontend, and use the HTTP production frontend settings. Stage the artifacts separately from the previous build.
-3. Start PostgreSQL, ClamAV, the API and the frontend in that order. Require HTTP 200 on /readyz and the candidate SHA in /api/v1/health build.sha. DataMan can be degraded while the API starts and /readyz stays green. In that case /api/v1/health reports HTTP 503 and dataman=degraded. Use /readyz for restart decisions and track DataMan recovery separately.
-4. Verify the three migration versions and exception totals, then start seven-role re-QA. Confirm a successful DataMan sync before reopening DataMan-dependent work.
+Estimated downtime: ~45s for migrations (`0001` -> `0002` -> `0003`) + ~30s for service restarts (~75s total, estimate).
+
+1. Pause application writes. Ensure the pre-migration `pg_dump -Fc`, SHA-256, `pg_restore --list` verification, and off-machine copy (dump + API exe + frontend bundle) are complete. Refresh the preflight counts; investigate a mismatch before starting the candidate. Exclude truck `6992` from any write-based smoke checks.
+2. Build from the reviewed branch tip. Set `KPMPL_BUILD_SHA` to the full commit SHA for the API and frontend, and use the HTTP production frontend settings. Stage the artifacts separately from the previous build.
+3. Run migrations in order `20261210000001` -> `20261210000002` -> `20261210000003` and start PostgreSQL, ClamAV, the API, and the frontend in that order.
+4. Go/no-go checks:
+   - `/readyz` returns HTTP 200.
+   - `/api/v1/health` reports `build.sha` equal to the deploy SHA (`/api/v1/health` may return HTTP 503 if DataMan is degraded, which is expected; use `/readyz` for restart decisions and track DataMan recovery separately).
+   - `gate-operator` login succeeds.
+   - One read-only Register load succeeds.
+5. Verify the three migration versions and exception totals, then start seven-role re-QA. Confirm a successful DataMan sync before reopening DataMan-dependent work.
 
 ## Production rollback
 
-Pause writers and retain a post-cutover dump. Use the rehearsed reverse migrations and restore the exact previous binaries. The old unique constraint cannot be restored automatically if an exact gate reference has been reused after a void. If data was written after cutover, restore the backup to a separate database first and reconcile those writes before switching. Verify the previous SHA and readiness before reopening traffic.
+Pause writers and retain a post-cutover dump. Apply the reverse down migrations (`20261210000003.down.sql` -> `20261210000002.down.sql` -> `20261210000001.down.sql`) with `ON_ERROR_STOP` (and remove only the three Round 11 records from `_sqlx_migrations`), and restore the previous binaries (`24d54e800fac`). A gate reference reused after a void blocks restoring the old unique constraint automatically. If data was entered after cutover, restore the backup to a separate database first and reconcile those writes before switching. Verify the previous SHA and readiness before reopening traffic.
