@@ -36,6 +36,23 @@ it('starts with an empty material when the master has no default', async () => {
   expect((await openLoadStep() as HTMLInputElement).value).toBe('');
 });
 
+it('blocks a manually typed gate entry that already exists and links to the truck', async () => {
+  const { api } = await import('../../api');
+  const lookup = vi.fn().mockResolvedValue({ data: [{ id: 'existing-6992' }] });
+  Object.assign(api, { listVisits: lookup });
+  try {
+    render(<RouterProvider router={createMemoryRouter([{ path: '/', element: <NewReceivingPage /> }])} />);
+    fireEvent.change(screen.getByLabelText(/Gate Entry No/), { target: { value: 'DHOGate 2026 6992' } });
+    fireEvent.change(screen.getByLabelText(/Vehicle No/), { target: { value: 'MH04HD8763' } });
+    fireEvent.click(screen.getByText('Next'));
+    expect((await screen.findByRole('link', { name: 'Open the existing entry' })).getAttribute('href')).toBe('/receiving/existing-6992');
+    expect(lookup).toHaveBeenCalledWith({ gateEntryNo: 'DHOGate 2026 6992', pageSize: 1 });
+    expect(screen.queryByRole('combobox', { name: /^Material/ })).toBeNull();
+  } finally {
+    delete (api as Partial<typeof api>).listVisits;
+  }
+});
+
 it('offers a DataMan retry and manual entry when the gate list is unavailable', async () => {
   const { api } = await import('../../api');
   let attempts = 0;
@@ -252,8 +269,10 @@ it('shows already synced trucks in the normal New Truck flow', async () => {
   try {
     render(<RouterProvider router={createMemoryRouter([{ path: '/', element: <NewReceivingPage /> }])} />);
     expect(await screen.findByRole('button', { name: /QA-R64-open/ })).toBeTruthy();
-    expect(screen.getByRole('button', { name: /QA-R64-existing/ })).toBeTruthy();
-    expect(screen.queryByText('QA-R64-confirmed')).toBeNull();
+    expect((screen.getByRole('button', { name: /QA-R64-existing/ }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getAllByRole('link', { name: 'Already in register: open truck' }).map((link) => link.getAttribute('href')))
+      .toContain('/receiving/existing-visit');
+    expect((screen.getByRole('button', { name: /QA-R64-confirmed/ }) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.queryByText('QA-store')).toBeNull();
     expect(screen.queryByText('QA-starch')).toBeNull();
   } finally {

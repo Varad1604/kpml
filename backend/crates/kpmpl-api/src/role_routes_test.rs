@@ -415,6 +415,31 @@ async fn audited_write_role_matrix(pool: PgPool) -> Result<(), Box<dyn std::erro
             sqlx::query("UPDATE receiving_visits SET qc_status='pending' WHERE id=$1")
                 .bind(visit_id).execute(&pool).await?;
             if *role == "gate_doc_authority" {
+                let stamp = Uuid::now_v7().simple().to_string();
+                let first_ref = format!("QA-R11-{stamp}");
+                let second_ref = format!("qa r11 {stamp}");
+                let create = |reference: &str, vehicle: &str| {
+                    server.post("/api/v1/receiving-visits")
+                        .add_header("cookie", &cookie)
+                        .add_header("x-requested-with", "kpmpl-web")
+                        .add_header("idempotency-key", Uuid::now_v7().to_string())
+                        .json(&json!({
+                            "officialGateEntryRef":reference,"vehicleNumber":vehicle,
+                            "supplierDisplayName":"Supplier","materialDisplayName":"Material",
+                            "grossWeight":{"value":"15000","unit":"kg"},"notes":"Manual race fixture for receiving."
+                        }))
+                };
+                let (first, second) = tokio::join!(
+                    async { create(&first_ref, "MH04HD8741").await },
+                    async { create(&second_ref, "MH04HD8742").await }
+                );
+                let (winner, loser) = if first.status_code() == StatusCode::CREATED { (first, second) } else { (second, first) };
+                winner.assert_status(StatusCode::CREATED);
+                loser.assert_status(StatusCode::CONFLICT);
+                let duplicate = loser.json::<Value>();
+                assert_eq!(duplicate["error"]["code"], "DUPLICATE_GATE_ENTRY");
+                assert_eq!(duplicate["error"]["meta"]["existingId"], winner.json::<Value>()["data"]["id"]);
+
                 let pending_id = Uuid::now_v7();
                 sqlx::query("INSERT INTO receiving_visits
                     (id, official_gate_entry_ref, vehicle_number, supplier_display_name, material_display_name,
@@ -1994,25 +2019,6 @@ async fn dataman_confirmed_save_bypasses_unapproved_masters(
         (id,official_gate_entry_ref,vehicle_number,supplier_display_name,material_display_name,created_by,exit_status)
         VALUES ($1,'DHOGate QA-R64-existing-visit','QA-R64-EXISTING-TRUCK','QA-R64-approved-supplier','WASTE KRAFT','erp_automation','on_premises')")
         .bind(existing_id).execute(&pool).await?;
-    let confirmed = server.post("/api/v1/receiving-visits")
-        .add_header("cookie", &cookie)
-        .add_header("x-requested-with", "kpmpl-web")
-        .add_header("idempotency-key", Uuid::now_v7().to_string())
-        .json(&json!({
-            "officialGateEntryRef": "DHOGate QA-R64-existing-visit",
-            "vehicleNumber": "QA-R64-EXISTING-TRUCK",
-            "supplierDisplayName": "QA-R64-approved-supplier",
-            "materialDisplayName": "WASTE KRAFT",
-            "grossWeight": {"value": "14000", "unit": "kg"}
-        }))
-        .await;
-    confirmed.assert_status(StatusCode::CREATED);
-    assert_eq!(confirmed.json::<Value>()["data"]["id"], existing_id.to_string());
-    let confirmations: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM timeline_events WHERE visit_id=$1 AND action='gate_confirmed' AND source='app'",
-    ).bind(existing_id).fetch_one(&pool).await?;
-    assert_eq!(confirmations, 1);
-
     let duplicate = server.post("/api/v1/receiving-visits")
         .add_header("cookie", &cookie)
         .add_header("x-requested-with", "kpmpl-web")
@@ -2027,8 +2033,8 @@ async fn dataman_confirmed_save_bypasses_unapproved_masters(
         .await;
     duplicate.assert_status(StatusCode::CONFLICT);
     let duplicate_body = duplicate.json::<Value>();
-    assert_eq!(duplicate_body["error"]["code"], "DUPLICATE_CANDIDATE");
-    assert!(duplicate_body["error"]["message"].as_str().unwrap_or_default().contains("already has a visit"));
+    assert_eq!(duplicate_body["error"]["code"], "DUPLICATE_GATE_ENTRY");
+    assert!(duplicate_body["error"]["message"].as_str().unwrap_or_default().contains("already in the register"));
     assert_eq!(duplicate_body["error"]["meta"]["existingId"], existing_id.to_string());
     let unchanged: String = sqlx::query_scalar("SELECT created_by FROM receiving_visits WHERE id=$1")
         .bind(existing_id).fetch_one(&pool).await?;

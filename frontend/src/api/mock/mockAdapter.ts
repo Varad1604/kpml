@@ -27,6 +27,8 @@ import type {
 // v3: D-03 (2026-11-03) moved the QC decision to the QC Operator; older stored demo data is rebuilt.
 const DB_KEY = 'kpmpl-proto-db-v3';
 /** v0.5 receiving CSV columns (pending D-10). The server CSV (GET /reports/receiving.csv) uses the same. */
+const gateEntryKey = (reference: string) => reference.replace(/[\s-]+/g, '').toUpperCase();
+
 export const RECEIVING_CSV_COLUMNS = ['Gate Entry No.', 'Vehicle No.', 'Supplier', 'Material', 'Gross Wt (kg)', 'Tare Wt (kg)', 'Net Wt (kg)', 'QC status', 'Exit status', 'Exit time (IST)', 'GRN status', 'GRN No.', 'Entry time (IST)', 'Entered by'];
 const SESSION_KEY = 'kpmpl-proto-session-v3';
 
@@ -333,6 +335,7 @@ export const mockAdapter: ReceivingApi = {
       !s || [v.officialGateEntryRef, v.vehicleNumber, v.supplierDisplayName, v.officialGrnRef ?? ''].some((f) => normalize(f).includes(s)));
     if (q.qcStatus?.length) rows = rows.filter((v) => q.qcStatus!.includes(v.qcStatus));
     if (q.exitStatus) rows = rows.filter((v) => v.exitStatus === q.exitStatus);
+    if (q.gateEntryNo) rows = rows.filter((v) => gateEntryKey(v.officialGateEntryRef) === gateEntryKey(q.gateEntryNo!));
     if (q.gateWork === 'needs_tare') rows = rows.filter((v) => v.exitStatus === 'on_premises' && !v.tareWeight);
     if (q.gateWork === 'ready_exit') rows = rows.filter(canRecordExit);
     if (q.gateWork === 'waiting_qc') rows = rows.filter((v) => v.qcStatus === 'pending');
@@ -425,9 +428,9 @@ export const mockAdapter: ReceivingApi = {
 
     // Demonstration duplicate rule: exact same official ref already exists. The real
     // uniqueness scope is NOT decided (KPM-X-003, D-01) — the backend will own this.
-    const dup = db.visits.find((v) => v.officialGateEntryRef === input.officialGateEntryRef);
+    const dup = db.visits.find((v) => gateEntryKey(v.officialGateEntryRef) === gateEntryKey(input.officialGateEntryRef));
     if (dup) {
-      throw new ApiError('DUPLICATE_CANDIDATE',
+      throw new ApiError('DUPLICATE_GATE_ENTRY',
         `A receiving visit with Gate Entry Number ${dup.officialGateEntryRef} already exists (vehicle ${dup.vehicleNumber}).`,
         409, { officialGateEntryRef: 'This Gate Entry Number is already recorded.' }, requestId(), { existingId: dup.id });
     }

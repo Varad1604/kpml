@@ -379,6 +379,7 @@ impl ErpAutomation {
                 CASE WHEN source.exited_at IS NOT NULL THEN 'exited' ELSE visit.exit_status END AS exit_status
             FROM receiving_visits AS visit
             JOIN source ON visit.official_gate_entry_ref = source.doc_id
+            WHERE visit.gate_duplicate_of IS NULL AND visit.voided_at IS NULL
         ), ranked AS (
             SELECT calc0.*, kpmpl_grn_key(calc0.grn_ref) AS grn_key,
                 row_number() OVER (PARTITION BY kpmpl_grn_key(calc0.grn_ref), calc0.grn_fy
@@ -696,7 +697,7 @@ impl ErpAutomation {
 
         // Idempotency: official_gate_entry_ref is UNIQUE in receiving_visits.
         let existing: Option<Uuid> = sqlx::query_scalar(
-            "SELECT id FROM receiving_visits WHERE official_gate_entry_ref = $1",
+            "SELECT id FROM receiving_visits WHERE kpmpl_gate_entry_key(official_gate_entry_ref) = kpmpl_gate_entry_key($1) AND gate_duplicate_of IS NULL AND voided_at IS NULL",
         )
         .bind(&doc_id)
         .fetch_optional(&self.pool)
@@ -725,13 +726,14 @@ impl ErpAutomation {
             unit: "kg".to_string(),
         });
 
-        sqlx::query(
+        let inserted = sqlx::query(
         r#"
         INSERT INTO receiving_visits (
             id, official_gate_entry_ref, vehicle_number, supplier_display_name, material_display_name,
             challan_ref, po_ref, arrived_at, gross_weight_value, gross_weight_unit,
             notes, qc_status, exit_status, grn_status, created_by, created_at, updated_at, version
         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'kg', $10, 'pending', 'on_premises', 'not_recorded', 'erp_automation', $11, $12, 1)
+        ON CONFLICT DO NOTHING
         "#,
     )
     .bind(&id)
@@ -749,6 +751,7 @@ impl ErpAutomation {
     .execute(&self.pool)
     .await
     .map_err(|e| format!("insert receiving_visits failed: {e}"))?;
+        if inserted.rows_affected() == 0 { return Ok(false); }
 
         // Reconciliation: check supplier/material against reference_data.
         let supplier_known: Option<i64> = sqlx::query_scalar(

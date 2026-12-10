@@ -93,7 +93,7 @@ pub fn allowed_query_keys(method: &Method, route: &str) -> Option<&'static [&'st
     }
     let route = route.strip_prefix("/api/v1").unwrap_or(route);
     let keys: &'static [&'static str] = match route {
-        "/receiving-visits" => &["gateWork", "search", "qcStatus", "exitStatus", "grnStatus", "page", "pageSize", "sinceDays", "sort"],
+        "/receiving-visits" => &["gateWork", "gateEntryNo", "search", "qcStatus", "exitStatus", "grnStatus", "page", "pageSize", "sinceDays", "sort"],
         "/receiving-visits/counts" => &["days"],
         "/receiving-visits/{id}" => &["local"],
         "/document-packages/{id}" => &["fresh", "local"],

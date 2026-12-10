@@ -918,6 +918,12 @@ pub async fn list_visits(
                 AND NOT (created_by = 'erp_automation' AND qc_status = 'pending' AND exit_status = 'exited')"));
         }
     }
+    if let Some(reference) = &q.gate_entry_no {
+        conditions.push(format!("kpmpl_gate_entry_key(official_gate_entry_ref) = kpmpl_gate_entry_key(${param_idx})
+            AND gate_duplicate_of IS NULL AND voided_at IS NULL"));
+        params.push(reference.clone());
+        param_idx += 1;
+    }
     if let Some(work) = q.gate_work.as_deref() {
         let predicate = match work {
             "needs_tare" => TARE_PENDING_PREDICATE,
@@ -1129,14 +1135,19 @@ pub async fn erp_recent_gate_entries(
     };
     let refs: Vec<String> = entries.iter().filter_map(|e| e["docId"].as_str().map(str::to_string)).collect();
     let local = sqlx::query(
-        r#"SELECT v.id, v.official_gate_entry_ref,
+        r#"SELECT v.id, incoming.reference AS official_gate_entry_ref,
                   EXISTS (SELECT 1 FROM timeline_events t WHERE t.visit_id = v.id AND t.action IN ('created', 'gate_confirmed') AND t.source = 'app') AS confirmed
-           FROM receiving_visits v WHERE v.official_gate_entry_ref = ANY($1)"#,
+           FROM unnest($1::text[]) AS incoming(reference)
+           JOIN receiving_visits v ON kpmpl_gate_entry_key(v.official_gate_entry_ref) = kpmpl_gate_entry_key(incoming.reference)
+           WHERE v.voided_at IS NULL AND v.gate_duplicate_of IS NULL"#,
     )
     .bind(&refs)
     .fetch_all(&state.pool)
-    .await
-    .unwrap_or_default();
+    .await;
+    let local = match local {
+        Ok(rows) => rows,
+        Err(_) => return err(accounting_database_error()),
+    };
     let mut by_ref: HashMap<String, (String, bool)> = HashMap::new();
     for row in &local {
         let (Ok(id), Ok(r)) = (row.try_get::<Uuid, _>("id"), row.try_get::<String, _>("official_gate_entry_ref")) else { continue };
@@ -1282,26 +1293,10 @@ pub async fn create_visit(
     if crate::dataman_checks::is_dataman_lookalike(&input.official_gate_entry_ref) {
         return err(crate::dataman_checks::lookalike_error("officialGateEntryRef"));
     }
-    let existing_visit = sqlx::query_scalar::<_, Uuid>(
-        "SELECT v.id FROM receiving_visits v
-         WHERE v.official_gate_entry_ref = $1
-           AND (v.created_by <> 'erp_automation' OR NOT $2 OR v.exit_status <> 'on_premises'
-                OR EXISTS (SELECT 1 FROM timeline_events t WHERE t.visit_id = v.id
-                    AND t.action IN ('created', 'gate_confirmed') AND t.source = 'app'))",
-    )
-    .bind(&input.official_gate_entry_ref)
-    .bind(crate::dataman_checks::is_dataman_gate_ref(&input.official_gate_entry_ref))
-    .fetch_optional(&state.pool)
-    .await;
-    match existing_visit {
-        Ok(Some(id)) => {
-            return err(ApiError::new(
-                "DUPLICATE_CANDIDATE",
-                "This Gate Entry No. already has a visit. Open the existing visit instead.",
-                409,
-            )
-            .with_meta(json!({ "existingId": id })));
-        }
+    match sqlx::query_scalar::<_, Uuid>(EXISTING_GATE_VISIT)
+        .bind(&input.official_gate_entry_ref).fetch_optional(&state.pool).await
+    {
+        Ok(Some(id)) => return err(duplicate_gate_entry(id)),
         Ok(None) => {}
         Err(_) => return err(accounting_database_error()),
     }
@@ -1454,6 +1449,19 @@ pub async fn create_visit(
         Err(_) => return err(accounting_database_error()),
     }
 
+    if sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('receiving-gate:' || kpmpl_gate_entry_key($1), 0))")
+        .bind(&input.official_gate_entry_ref).execute(&mut *tx).await.is_err()
+    {
+        return err(accounting_database_error());
+    }
+    match sqlx::query_scalar::<_, Uuid>(EXISTING_GATE_VISIT)
+        .bind(&input.official_gate_entry_ref).fetch_optional(&mut *tx).await
+    {
+        Ok(Some(id)) => return err(duplicate_gate_entry(id)),
+        Ok(None) => {}
+        Err(_) => return err(accounting_database_error()),
+    }
+
     // S7-1: one open visit per normalised plate unless a supervisor overrides with a reason.
     let plate_override = match check_open_plate(
         &mut tx, &user, vehicle, None, &input.official_gate_entry_ref, input.duplicate_override_reason.as_deref(),
@@ -1482,56 +1490,21 @@ pub async fn create_visit(
             id, official_gate_entry_ref, vehicle_number, supplier_display_name, material_display_name,
             challan_ref, po_ref, arrived_at, gross_weight_value, gross_weight_unit, notes, created_by
          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'kg', $10, $11)
-         ON CONFLICT (official_gate_entry_ref) DO NOTHING RETURNING *",
+         ON CONFLICT DO NOTHING RETURNING *",
     )
     .bind(new_id).bind(&input.official_gate_entry_ref).bind(vehicle)
     .bind(input.supplier_display_name.trim()).bind(input.material_display_name.trim())
     .bind(&input.challan_ref).bind(&input.po_ref).bind(arrived_at).bind(&gross)
     .bind(&input.notes).bind(&user.id).fetch_optional(&mut *tx).await;
-    let (row, action, detail) = match result {
-        Ok(Some(row)) => (row, "created", None),
+    let row = match result {
+        Ok(Some(row)) => row,
         Ok(None) => {
-            let existing = sqlx::query("SELECT id, created_by, vehicle_number, exit_status FROM receiving_visits WHERE official_gate_entry_ref = $1 FOR UPDATE")
-                .bind(&input.official_gate_entry_ref).fetch_one(&mut *tx).await;
-            let Ok(existing) = existing else { return err(accounting_database_error()) };
-            let id: Uuid = existing.get("id");
-            // R4-G3: confirming a DataMan truck must be for the same vehicle, and only while it is still inside.
-            let plate = |v: &str| v.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_ascii_uppercase();
-            let imported_vehicle: String = existing.try_get::<Option<String>, _>("vehicle_number").ok().flatten().unwrap_or_default();
-            if existing.get::<String, _>("created_by") == "erp_automation" {
-                if !plate(&imported_vehicle).is_empty() && plate(&imported_vehicle) != plate(vehicle) {
-                    return err(ApiError::new("DUPLICATE_CANDIDATE",
-                        "This Gate Entry No. belongs to a different vehicle in DataMan. Check the number and try again.", 409)
-                        .with_meta(json!({ "existingId": id })));
-                }
-                if existing.get::<String, _>("exit_status") != "on_premises" {
-                    return err(ApiError::new("DUPLICATE_CANDIDATE", "This truck has already left. It cannot be gate-confirmed again.", 409)
-                        .with_meta(json!({ "existingId": id })));
-                }
-            }
-            let confirmed = sqlx::query_scalar::<_, bool>(
-                "SELECT EXISTS (SELECT 1 FROM timeline_events WHERE visit_id = $1 AND action IN ('created', 'gate_confirmed') AND source = 'app')",
-            ).bind(id).fetch_one(&mut *tx).await;
-            let Ok(confirmed) = confirmed else { return err(accounting_database_error()) };
-            if !from_dataman || existing.get::<String, _>("created_by") != "erp_automation" || confirmed {
-                return err(ApiError::new("DUPLICATE_CANDIDATE", "Possible duplicate: this Gate Entry No. already exists.", 409)
-                    .with_meta(json!({ "existingId": id })));
-            }
-            let updated = sqlx::query(
-                "UPDATE receiving_visits SET
-                    vehicle_number = $1, supplier_display_name = $2,
-                    material_display_name = CASE WHEN BTRIM(material_display_name) = '' THEN $3 ELSE material_display_name END,
-                    challan_ref = COALESCE(challan_ref, $4), po_ref = COALESCE(po_ref, $5),
-                    arrived_at = COALESCE(arrived_at, $6), gross_weight_value = COALESCE(gross_weight_value, $7),
-                    notes = COALESCE($8, CASE WHEN notes LIKE 'Auto-populated from DataMan%' THEN NULL ELSE notes END),
-                    updated_at = NOW(), version = version + 1
-                 WHERE id = $9 RETURNING *",
-            )
-            .bind(vehicle).bind(input.supplier_display_name.trim()).bind(input.material_display_name.trim())
-            .bind(&input.challan_ref).bind(&input.po_ref).bind(arrived_at)
-            .bind(&gross).bind(&input.notes).bind(id).fetch_one(&mut *tx).await;
-            let Ok(updated) = updated else { return err(accounting_database_error()) };
-            (updated, "gate_confirmed", Some("Confirmed from DataMan gate entry; sent to QC"))
+            let existing = sqlx::query_scalar::<_, Uuid>(EXISTING_GATE_VISIT)
+                .bind(&input.official_gate_entry_ref).fetch_optional(&mut *tx).await;
+            return match existing {
+                Ok(Some(id)) => err(duplicate_gate_entry(id)),
+                _ => err(accounting_database_error()),
+            };
         }
         Err(error) => {
             tracing::error!(%error, "Gate entry could not be recorded");
@@ -1539,7 +1512,7 @@ pub async fn create_visit(
         }
     };
     let id = row.get::<Uuid, _>("id");
-    if let Err(error) = add_timeline_event_tx(&mut tx, Some(&id), None, &user.display_name, action, detail, "app").await {
+    if let Err(error) = add_timeline_event_tx(&mut tx, Some(&id), None, &user.display_name, "created", None, "app").await {
         tracing::error!(%error, "Gate entry timeline could not be recorded");
         return err(accounting_database_error());
     }
@@ -1576,6 +1549,15 @@ pub async fn create_visit(
         return err(accounting_database_error());
     }
     replay_idempotent_response(201, &body)
+}
+
+const EXISTING_GATE_VISIT: &str = "SELECT id FROM receiving_visits
+    WHERE kpmpl_gate_entry_key(official_gate_entry_ref) = kpmpl_gate_entry_key($1)
+      AND gate_duplicate_of IS NULL AND voided_at IS NULL";
+
+fn duplicate_gate_entry(id: Uuid) -> ApiError {
+    ApiError::new("DUPLICATE_GATE_ENTRY", "This gate entry is already in the register.", 409)
+        .with_meta(json!({ "existingId": id }))
 }
 
 fn valid_gate_text(value: &str, max: usize) -> bool {
@@ -4521,7 +4503,7 @@ mod finding_tests {
     }
     #[test]
     fn plate_sort_alias_matches_vehicle() {
-        let mut q = VisitListQuery { gate_work: None, search: None, exit_status: None, grn_status: None, page: None, page_size: None, since_days: None, sort: Some("plate".into()) };
+        let mut q = VisitListQuery { gate_entry_no: None, gate_work: None, search: None, exit_status: None, grn_status: None, page: None, page_size: None, since_days: None, sort: Some("plate".into()) };
         assert!(check_visit_list_query(&q, &[]).is_ok());
         assert_eq!(visit_sort_order("plate"), visit_sort_order("vehicle"));
         q.sort = Some("unknown".into());
@@ -4541,7 +4523,7 @@ mod finding_tests {
     #[test]
     fn visit_sort_is_allow_listed() {
         // Round 6.2 check 18: only fixed sort keys; anything else is a 400.
-        let mut q = VisitListQuery { gate_work: None, search: None, exit_status: None, grn_status: None, page: None, page_size: None, since_days: None, sort: Some("supplier".into()) };
+        let mut q = VisitListQuery { gate_entry_no: None, gate_work: None, search: None, exit_status: None, grn_status: None, page: None, page_size: None, since_days: None, sort: Some("supplier".into()) };
         assert!(check_visit_list_query(&q, &[]).is_ok());
         assert_eq!(visit_sort_order("oldest"), "COALESCE(arrived_at, created_at) ASC, id ASC");
         assert_eq!(visit_sort_order("newest"), "COALESCE(arrived_at, created_at) DESC, official_gate_entry_ref ASC");
@@ -6650,6 +6632,7 @@ fn row_to_visit(r: &sqlx::postgres::PgRow) -> Option<ReceivingVisit> {
         && official_grn_ref.as_deref().is_some_and(|number| !number.trim().is_empty());
     let accepted = qc_accepted(&qc_status);
     Some(ReceivingVisit {
+        gate_duplicate_of: r.try_get::<Option<Uuid>, _>("gate_duplicate_of").ok().flatten().map(|id| id.to_string()),
         eligibility: ReceivingEligibility {
             qc_accepted: accepted,
             needs_tare: exit_status == "on_premises" && !has_tare,

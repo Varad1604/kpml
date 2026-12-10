@@ -76,6 +76,7 @@ export function VisitDetailPage() {
         <ul className="list-disc pl-5">{qualityWarnings.map((warning) => <li key={warning}>{warning}</li>)}</ul>
       </Alert>}
       {isGrnBeforeQc(v) && <Alert tone="warning" title={GRN_BEFORE_QC_LABEL} className="mb-8">{GRN_BEFORE_QC_TEXT}</Alert>}
+      {v.gateDuplicateOf && <Alert tone="warning" title="Duplicate gate entry, needs review">Check the existing truck in the register before using this record.</Alert>}
       <DataManNotice v={v} onRetry={reload} />
       <GrnReplacementPanel v={v} onDecided={() => reload()} onReload={reload} className="mb-8" />
 

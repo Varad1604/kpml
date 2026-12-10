@@ -124,6 +124,9 @@ pub struct ReceivingVisit {
     #[serde(default)]
     #[sqlx(skip)]
     pub eligibility: ReceivingEligibility,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[sqlx(skip)]
+    pub gate_duplicate_of: Option<String>,
     pub id: String,
     pub official_gate_entry_ref: String,
     pub vehicle_number: String,
@@ -265,6 +268,7 @@ pub struct PendingGrnReplacement {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VisitListQuery {
+    pub gate_entry_no: Option<String>,
     pub gate_work: Option<String>,
     pub search: Option<String>,
     pub exit_status: Option<String>,
