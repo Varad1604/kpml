@@ -20,11 +20,12 @@ import { SearchBox } from '../../components/ui/SearchBox';
 import { deriveNet, formatDecimal } from '../../domain/decimal';
 import { StatusChip } from '../../components/ui/StatusChip';
 
-type Tab = 'needs_tare' | 'ready_exit' | 'grn_pending' | 'completed';
+type Tab = 'active' | 'needs_tare' | 'ready_exit' | 'grn_pending' | 'completed';
 
 /** Shared with the Home counts so a badge always matches its list. */
 // eslint-disable-next-line react-refresh/only-export-components
 export const followUpTests: Record<Tab, (v: ReceivingVisit) => boolean> = {
+  active: (v) => v.exitStatus === 'on_premises',
   needs_tare: (v) => v.eligibility?.needsTare ?? (v.exitStatus === 'on_premises' && !v.tareWeight),
   ready_exit: canRecordExit,
   grn_pending: needsGrn,
@@ -33,6 +34,7 @@ export const followUpTests: Record<Tab, (v: ReceivingVisit) => boolean> = {
 
 /** Grouping uses the three independent fields; nothing is merged into one status. */
 const tabs: { key: Tab; label: string; test: (v: ReceivingVisit) => boolean; empty: string }[] = [
+  { key: 'active', label: 'All active trucks', test: followUpTests.active, empty: 'No active trucks.' },
   { key: 'needs_tare', label: 'Weigh empty truck', test: followUpTests.needs_tare, empty: 'No trucks waiting to be weighed right now.' },
   { key: 'ready_exit', label: 'Ready to leave', test: followUpTests.ready_exit, empty: 'No trucks waiting to leave right now.' },
   { key: 'grn_pending', label: 'Official GRN pending', test: followUpTests.grn_pending, empty: 'No GRN pending.' },
@@ -41,6 +43,7 @@ const tabs: { key: Tab; label: string; test: (v: ReceivingVisit) => boolean; emp
 
 /** What the server filters for each tab; the test above decides the last mile (e.g. "has a tare"). */
 const serverQuery: Record<Tab, Omit<VisitListQuery, 'page' | 'pageSize' | 'sinceDays' | 'search'>> = {
+  active: { exitStatus: 'on_premises' },
   needs_tare: { gateWork: 'needs_tare' },
   ready_exit: { gateWork: 'ready_exit' },
   grn_pending: { grnStatus: 'official_pending' },
@@ -51,6 +54,7 @@ const serverQuery: Record<Tab, Omit<VisitListQuery, 'page' | 'pageSize' | 'since
 const CARDS_AT_ONCE = 50;
 
 function nextStep(v: ReceivingVisit): string {
+  if (v.plateOverrideNeedsReview) return 'Review vehicle number';
   if (v.exitStatus === 'on_premises' && !v.tareWeight) return 'Weigh empty truck';
   if (v.qcStatus === 'submitted') return 'Waiting for QC decision';
   if (v.exitStatus === 'on_premises' && ['pending', 'in_progress', 'submitted', 'returned'].includes(v.qcStatus)) return 'Waiting for QC';
@@ -59,12 +63,12 @@ function nextStep(v: ReceivingVisit): string {
   return 'View';
 }
 
-const tabJob: Record<Tab, string | null> = { needs_tare: 'tare', ready_exit: 'exit', grn_pending: 'grn', completed: null };
+const tabJob: Record<Tab, string | null> = { active: null, needs_tare: 'tare', ready_exit: 'exit', grn_pending: 'grn', completed: null };
 
 /** Gate follow-up — work list. Shows the trucks of the last few days; a search looks through every truck. */
 export function FollowUpListPage() {
   const [params, setParams] = useSearchParams();
-  const tab = (tabs.find((t) => t.key === params.get('tab'))?.key ?? 'needs_tare');
+  const tab = (tabs.find((t) => t.key === params.get('tab'))?.key ?? 'active');
   // v0.8.1: search lives in the URL so "← Back" from a truck returns to the same list state.
   const q = params.get('q') ?? '';
   const setQ = (v: string) => setParams((p) => { if (v) p.set('q', v); else p.delete('q'); return p; }, { replace: true });

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { api } from '../../api';
 import { useAsync } from '../../hooks/useAsync';
 import { useAuth } from '../../auth/AuthContext';
@@ -15,12 +15,13 @@ import { WriteError } from '../../components/ui/WriteError';
 export function GrnQcExceptionsPage() {
   const { user } = useAuth();
   const canResolve = can(user, 'grn.exception.resolve');
-  const [older, setOlder] = useState(false);
+  const [params, setParams] = useSearchParams();
+  const older = params.get('older') === 'true';
   const { state, reload } = useAsync(() => api.listGrnQcExceptions?.(older) ?? Promise.resolve([]), [older]);
   return <>
     <PageHeader title="Exception: GRN before QC" back="/receiving"
       description={state.status === 'success' ? `${state.data.length} ${older ? 'older' : 'current'} truck exceptions` : undefined}
-      actions={<Button variant="secondary" onClick={() => setOlder(!older)}>{older ? 'Show current exceptions' : 'Review older exceptions'}</Button>} />
+      actions={<Button variant="secondary" onClick={() => setParams(older ? {} : { older: 'true' })}>{older ? 'Show current exceptions' : 'Review older exceptions'}</Button>} />
     {state.status === 'loading' ? <LoadingState /> : state.status === 'error'
       ? <ErrorState error={state.error} onRetry={reload} />
       : state.data.length === 0 ? <EmptyState title="No GRN before QC exceptions" />

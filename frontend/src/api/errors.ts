@@ -61,7 +61,7 @@ export function describeError(e: ApiError): { title: string; body: string } {
     case 'DUPLICATE_CANDIDATE':
       return { title: 'Possible duplicate', body: e.message };
     case 'VEHICLE_ALREADY_INSIDE':
-      return { title: 'Vehicle already inside', body: e.message };
+      return { title: 'Earlier visit needs review', body: e.message };
     case 'GRN_ALREADY_USED':
       return { title: 'GRN already used', body: e.message };
     case 'VERSION_CONFLICT':

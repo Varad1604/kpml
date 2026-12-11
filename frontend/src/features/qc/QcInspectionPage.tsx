@@ -6,14 +6,14 @@ import { UnsavedChangesGuard } from '../../components/ui/UnsavedChangesGuard';
 import { api, describeError, toApiError, type ApiError } from '../../api';
 import { useAsync } from '../../hooks/useAsync';
 import { parseDecimalInput } from '../../domain/decimal';
-import { deriveNet, formatDecimal } from '../../domain/decimal';
+import { formatDecimal } from '../../domain/decimal';
 import type { Measurement, QcDecisionOutcome, QcInspection, ReceivingVisit } from '../../domain/types';
 import { newIdempotencyKey } from '../../lib/format';
 import { readWorkflowDraft, removeWorkflowDraft, workflowDraftKey, writeWorkflowDraft } from '../../lib/workflowDrafts';
 import { Button, ButtonLink } from '../../components/ui/Button';
 import { DecimalUnitField, TextAreaField } from '../../components/ui/Field';
-import { Card, PageHeader, ReadOnlyItem, kvGrid } from '../../components/ui/Layout';
-import { Alert, ErrorState, LoadingState, Note } from '../../components/ui/States';
+import { Card, PageHeader } from '../../components/ui/Layout';
+import { Alert, ErrorState, LoadingState } from '../../components/ui/States';
 import { QcTag } from '../../components/ui/StatusTag';
 import { StepIndicator, StepPanel, SuccessPanel, SummaryList, WizardFooter } from '../../components/ui/Wizard';
 import { NumberPlate } from '../../components/truck/TruckCard';
@@ -22,18 +22,17 @@ import { decisionOutcomeLabel } from './qcLabels';
 import { QcDecisionCard } from './QcDecision';
 import { useAuth } from '../../auth/AuthContext';
 import { can } from '../../auth/permissions';
-import { DM_BADGE, DataManNotice, FromDataMan, QuickReasons, prefillOf, reading } from '../dataman/DataManBits';
+import { QuickReasons } from '../dataman/DataManBits';
 
 /** QC inspection form, then (D-03) the QC Operator's final decision on the same screen. */
 export function QcInspectionPage() {
   const { visitId = '' } = useParams();
   // Lives above the form so the confirmation survives the reload/remount after saving.
   const [notice, setNotice] = useState<Notice>(null);
-  const local = useAsync(() => api.getVisit(visitId, { local: true }), [visitId]);
-  const { state, reload: reloadVisit } = useAsync(() => api.getVisit(visitId), [visitId]);
+  const { state, reload: reloadVisit } = useAsync(() => api.getVisit(visitId, { local: true }), [visitId]);
   const { state: inspection, reload: reloadInspection } = useAsync(() => api.getQcInspection(visitId), [visitId]);
   const reload = useCallback(() => { reloadVisit(); reloadInspection(); }, [reloadVisit, reloadInspection]);
-  const visit = state.data?.id === visitId ? state.data : local.state.data?.id === visitId ? local.state.data : null;
+  const visit = state.data?.id === visitId ? state.data : null;
 
   const crumbs = [{ label: 'QC Queue', to: '/qc' }, { label: 'Inspection' }];
   const error = state.status === 'error' ? state.error : inspection.status === 'error' ? inspection.error : null;
@@ -42,7 +41,7 @@ export function QcInspectionPage() {
   </>;
   if (error) return <><PageHeader back="/qc" title="QC Inspection" crumbs={crumbs} /><ErrorState error={error} onRetry={reload} /></>;
   if (!visit || inspection.data === undefined || (inspection.data && inspection.data.visitId !== visitId)) return <><PageHeader back="/qc" title="QC Inspection" crumbs={crumbs} /><LoadingState label="Loading inspection…" /></>;
-  return <InspectionForm key={`${visit.id}-${visit.version}-${(visit.dataMan?.status === 'available' ? visit.dataMan.data?.readings ?? [] : []).map((x) => `${x.code}=${x.value}`).join(',')}`} visit={visit} inspection={inspection.data} onSaved={reload} notice={notice} setNotice={setNotice} />;
+  return <InspectionForm key={`${visit.id}-${visit.version}`} visit={visit} inspection={inspection.data} onSaved={reload} notice={notice} setNotice={setNotice} />;
 }
 
 type Notice = 'draft' | 'submitted' | `decided:${QcDecisionOutcome}` | null;
@@ -63,35 +62,9 @@ function InspectionForm({ visit, inspection, onSaved, notice, setNotice }: {
   const isResubmission = visit.qcStatus === 'returned' || !!inspection?.revisions.some((r) => r.state === 'submitted');
   const valueOf = (code: string) => draft?.measurements.find((m) => m.code === code)?.value ?? '';
 
-  const lab = visit.dataManLab;
-  const matchedTest = lab?.records.length === 1 ? lab.records[0] : undefined;
-  const sourceRemark = matchedTest?.remarks?.trim();
-  const prefillRemark = (!lastRev && !isResubmission && sourceRemark && sourceRemark.length <= 1000) ? sourceRemark : '';
-  // Zero typing: moisture and impurity are read from the DataMan lab test linked to this truck.
-  const dm = prefillOf(visit);
-  const dmMoisture = reading(dm, 'moisture')?.value ?? '';
-  const dmImpurity = reading(dm, 'impurity')?.value ?? '';
-  const dmRevision = isResubmission && dm?.lab ? `Re-sampled; readings updated from DataMan lab test ${dm.lab.docId}.` : '';
   const initial: FormVals = {
-    moisture: valueOf('moisture') || dmMoisture, impurity: valueOf('impurity') || dmImpurity,
-    remarks: draft?.remarks ?? prefillRemark, revisionReason: draft?.revisionReason ?? dmRevision,
-  };
-  // Live with DataMan: readings are never typed. Until the lab test is in DataMan the boxes
-  // show "Waiting for DataMan" and the page re-reads DataMan every 15 seconds.
-  // KAYGAONNew24 keeps no lab tests (dbo.LabTest is empty, 4 Dec 2026), so moisture and impurity
-  // are measured and entered here by the QC Operator. They lock only when DataMan does hold a lab test.
-  const dmLive = visit.dataMan?.status === 'available' && !!dm?.lab;
-  const [manual, setManual] = useState(false);
-  const dmWaiting = dmLive && editable && !manual && (!dmMoisture || !dmImpurity);
-  useEffect(() => {
-    if (!dmWaiting) return;
-    const t = window.setInterval(onSaved, 15000);
-    return () => window.clearInterval(t);
-  }, [dmWaiting, onSaved]);
-  const dmLock = (code: 'moisture' | 'impurity') => {
-    const v = code === 'moisture' ? dmMoisture : dmImpurity;
-    if (v && vals[code] === v) return { readOnly: true, badge: DM_BADGE };
-    return dmLive && !manual ? { readOnly: true, badge: DM_BADGE, placeholder: 'Waiting for DataMan…' } : {};
+    moisture: valueOf('moisture'), impurity: valueOf('impurity'),
+    remarks: draft?.remarks ?? '', revisionReason: draft?.revisionReason ?? '',
   };
   const limits = useQcLimits();
   const [vals, setVals] = useState<FormVals>(initial);
@@ -238,10 +211,6 @@ function InspectionForm({ visit, inspection, onSaved, notice, setNotice }: {
           )}
         </div>
 
-        <DataManNotice v={visit} onRetry={onSaved} />
-
-        <DataManTruckFacts visit={visit} />
-
         {decidedOutcome ? (
           <SuccessPanel title={`Decision saved: ${decidedLabel}`} next={decidedNext[decidedOutcome]}
             actions={<>
@@ -275,28 +244,20 @@ function InspectionForm({ visit, inspection, onSaved, notice, setNotice }: {
             {notice === 'draft' && <Alert tone="success" title="Draft saved" className="mb-5">The Gate will not see these readings until you submit.</Alert>}
             <SafeForm onSubmit={onSubmit} noValidate>
               {step === 0 && (
-                <StepPanel title={isResubmission ? `Corrected readings — revision ${revNo}` : 'Sample readings'} hint={dmMoisture || dmImpurity ? 'Read from DataMan.' : 'Up to 2 decimals.'}>
-                  {(dmMoisture || dmImpurity) && <FromDataMan>Readings from DataMan{dm?.lab?.docId ? ` lab test ${dm.lab.docId}` : ' GRN deductions'} ({[reading(dm, 'moisture')?.source, reading(dm, 'impurity')?.source].filter(Boolean).join(', ')}). Nothing to type.</FromDataMan>}
-                  {dmWaiting && <Alert tone="info" title="Waiting for DataMan">The lab readings for this truck are not in DataMan yet. This page checks every 15 seconds and fills them in by itself. Nothing to type.<div className="mt-2"><Button size="sm" variant="secondary" type="button" onClick={onSaved}>Check DataMan now</Button> <Button size="sm" variant="ghost" type="button" onClick={() => setManual(true)}>DataMan doesn't have it — enter manually</Button></div></Alert>}
-                  {manual && (!dmMoisture || !dmImpurity) && <Alert tone="info" title="Manual override">DataMan had no lab readings for this truck. Your name is saved with the values in the history.</Alert>}
+                <StepPanel title={isResubmission ? `Corrected readings — revision ${revNo}` : 'Sample readings'} hint="Enter your sample readings, up to 2 decimals.">
                   <div className="grid gap-5 sm:grid-cols-2">
                     <DecimalUnitField label="Moisture (%)" required unit="%" placeholder="0.00" value={vals.moisture} onChange={set('moisture')} error={errors.moisture}
-                      autoFocus={!dmMoisture} className="h-14 text-[22px]" {...dmLock('moisture')} />
+                      autoFocus className="h-14 text-[22px]" />
                     <DecimalUnitField label="Impurity (%)" required unit="%" placeholder="0.00" value={vals.impurity} onChange={set('impurity')} error={errors.impurity}
-                      className="h-14 text-[22px]" {...dmLock('impurity')} />
+                      className="h-14 text-[22px]" />
                   </div>
-                  <Note>The field list and test method are pending KPMPL confirmation.</Note>
-                  {lab?.status === 'unavailable' && <Note>DataMan lab records are temporarily unavailable.</Note>}
-                  {matchedTest && <Note>DataMan lab test {matchedTest.docId}{matchedTest.method ? ` · Method ${matchedTest.method}` : ''}{matchedTest.weighmentDocId ? ` · Weighment ${matchedTest.weighmentDocId}` : ''}.</Note>}
-                  {lab && lab.records.length > 1 && <Note>Multiple DataMan lab tests are linked to this gate entry. No single lab record was selected.</Note>}
                 </StepPanel>
               )}
               {step === 1 && (
                 <StepPanel title="Anything to note?" hint="Wet bales, plastic, mixed grades, anything the Gate should know.">
-                  {prefillRemark && <Note>Remarks were filled from DataMan lab test {matchedTest?.docId}.</Note>}
-                  <QuickReasons label="Tap a remark (optional)" options={[...(sourceRemark && sourceRemark.length <= 1000 ? [sourceRemark] : []), 'Sample looks normal.', 'Wet bales seen.', 'Plastic / foreign material seen.']} onPick={(t) => setVals((v) => ({ ...v, remarks: t }))} />
+                  <QuickReasons label="Tap a remark (optional)" options={['Sample looks normal.', 'Wet bales seen.', 'Plastic / foreign material seen.']} onPick={(t) => setVals((v) => ({ ...v, remarks: t }))} />
                   <TextAreaField label="Remarks" rows={3} maxLength={1000} value={vals.remarks} onChange={set('remarks')} error={errors.remarks} autoFocus={!isResubmission} />
-                  {isResubmission && <QuickReasons options={['Second sample taken; readings updated.', 'First reading entered wrongly.', 'Readings updated from the DataMan lab test.']} onPick={(t) => setVals((v) => ({ ...v, revisionReason: t }))} />}
+                  {isResubmission && <QuickReasons options={['Second sample taken; readings updated.', 'First reading entered wrongly.']} onPick={(t) => setVals((v) => ({ ...v, revisionReason: t }))} />}
                   {isResubmission && <TextAreaField label="Reason for revision" required rows={2} maxLength={500} value={vals.revisionReason} onChange={set('revisionReason')}
                     error={errors.revisionReason} hint="The earlier version stays in history." autoFocus />}
                 </StepPanel>
@@ -355,32 +316,4 @@ function InspectionForm({ visit, inspection, onSaved, notice, setNotice }: {
 function percentageHundredths(value: string): bigint {
   const [whole = '0', fraction = ''] = value.split('.');
   return BigInt(whole) * 100n + BigInt(fraction.padEnd(2, '0'));
-}
-
-/**
- * The truck as DataMan holds it, for the QC Operator and the QC Reviewer (read-only reference).
- * Weights come from the weighbridge slip (tonnes x 1000 = kg), challan and GRN No. from the GRN
- * (PChallan.PtyChNo / V_No). Shown only when DataMan has this gate entry.
- */
-function DataManTruckFacts({ visit }: { visit: ReceivingVisit }) {
-  if (visit.dataMan?.status !== 'available') return null;
-  const dm = prefillOf(visit);
-  const later = 'Not in DataMan yet';
-  const kgText = (x: string | null | undefined) => (x ? `${formatDecimal(x)} kg` : later);
-  const net = deriveNet(visit.grossWeight, visit.tareWeight) ?? dm?.weighment?.net ?? null;
-  return (
-    <Card title="Truck in DataMan" subtitle="Read from DataMan. Nothing to type.">
-      <dl className={kvGrid}>
-        <ReadOnlyItem label="Supplier" value={visit.supplierDisplayName || later} />
-        <ReadOnlyItem label="Material" value={visit.materialDisplayName || later} />
-        <ReadOnlyItem label="Loaded weight" value={kgText(visit.grossWeight?.value)} mono={!!visit.grossWeight} />
-        <ReadOnlyItem label="Empty weight" value={kgText(visit.tareWeight?.value)} mono={!!visit.tareWeight} />
-        <ReadOnlyItem label="Net weight" value={net ? `${formatDecimal(net)} kg` : later} mono={!!net} />
-        <ReadOnlyItem label="Challan No." value={visit.challanRef || later} mono={!!visit.challanRef} />
-        <ReadOnlyItem label="GRN No." value={visit.officialGrnRef || dm?.grn || later} mono={!!(visit.officialGrnRef || dm?.grn)} />
-      </dl>
-      {dm?.grnImpurity && <Note className="mt-3">Weight deducted on the DataMan GRN (PChallanDetail.Impurity): <span className="font-mono">{dm.grnImpurity} {dm.grnImpurityUnit ?? 'MT'}</span>. This is a weight, not a percentage.</Note>}
-      {!!dm?.deductions?.length && <Note className="mt-3">DataMan GRN deductions: {dm.deductions.map((d) => `${d.name ?? d.code} found ${Number(d.foundPer ?? 0)}%, allowed ${Number(d.allowedPer ?? 0)}%, deducted ${d.deductedQty ?? '—'} ${dm.grnImpurityUnit ?? 'MT'}`).join('; ')}.</Note>}
-    </Card>
-  );
 }

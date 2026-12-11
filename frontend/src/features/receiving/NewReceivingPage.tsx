@@ -294,7 +294,7 @@ export function NewReceivingPage() {
     for (const k of stepFields[step] ?? []) if (e[k]) mine[k] = e[k];
     setErrors(mine);
     if (Object.keys(mine).length) return;
-    if (step === 0 && !isIndianPlate(values.vehicleNumber)) {
+    if (step === 0 && !isIndianPlate(values.vehicleNumber) && (!picked || manual.has('vehicleNumber'))) {
       if (!plateFormatAsked) {
         setErrors({ vehicleNumber: PLATE_FORMAT_HINT });
         return;
@@ -343,7 +343,7 @@ export function NewReceivingPage() {
       if (plateOverride.trim().length < 10) { setServerError(serverError); setErrors({ vehicleNumber: 'Give the reason for a second entry (at least 10 characters).' }); return; }
       payload = { ...payload, duplicateOverrideReason: plateOverride.trim() };
     }
-    if (payload && !isIndianPlate(values.vehicleNumber)) {
+    if (payload && !isIndianPlate(values.vehicleNumber) && (!picked || manual.has('vehicleNumber'))) {
       const length = plateFormatReason.trim().length;
       if (!plateFormatAsked || length < 10 || length > 300) {
         setErrors({ vehicleNumber: PLATE_FORMAT_HINT });
@@ -413,7 +413,7 @@ export function NewReceivingPage() {
               <p className="mt-1"><Link to={`/receiving/${serverError.meta.existingId}`} className="underline">Open the existing entry</Link>{' '}to check it. If this is a new truck, check the Gate Entry No. in DataMan.</p>
             )}
             {serverError.code === 'VEHICLE_ALREADY_INSIDE' && typeof serverError.meta.existingId === 'string' && (
-              <p className="mt-1"><Link to={`/receiving/${serverError.meta.existingId}`} className="underline">Open the entry already inside</Link>{' '}to record its exit.</p>
+              <p className="mt-1"><Link to={`/receiving/${serverError.meta.existingId}`} className="underline">Open the earlier visit</Link>{' '}to review its gate records.</p>
             )}
             {serverError.code === 'VEHICLE_ALREADY_INSIDE' && serverError.meta.canOverride === true && canOverrideOpenPlate(user) && (
               <div className="mt-3">
@@ -464,10 +464,10 @@ export function NewReceivingPage() {
             <TextField label="Vehicle No." required mono autoComplete="off" spellCheck={false} autoCapitalize="characters" placeholder="MH15-AB-1234"
               value={values.vehicleNumber} onChange={set('vehicleNumber')} onBlur={blur('vehicleNumber')} error={errors.vehicleNumber}
               hint={picked && !manual.has('vehicleNumber') ? undefined : PLATE_FORMAT_HINT} {...lockProps('vehicleNumber')} />
-            {!isIndianPlate(values.vehicleNumber) && !!values.vehicleNumber.trim() && !plateFormatAsked && (
+            {!isIndianPlate(values.vehicleNumber) && (!picked || manual.has('vehicleNumber')) && !!values.vehicleNumber.trim() && !plateFormatAsked && (
               <Button type="button" variant="ghost" onClick={() => setPlateFormatAsked(true)}>Plate wrong / non-standard</Button>
             )}
-            {plateFormatAsked && !isIndianPlate(values.vehicleNumber) && (
+            {plateFormatAsked && !isIndianPlate(values.vehicleNumber) && (!picked || manual.has('vehicleNumber')) && (
               <TextAreaField label="Reason for plate override" value={plateFormatReason} maxLength={300} rows={2}
                 onChange={(e) => { setPlateFormatReason(e.target.value); setPlateFormatError(undefined); }} error={plateFormatError}
                 hint={canOverrideOpenPlate(user) ? "Enter 10 to 300 characters. Saved in the audit log." : "Enter 10 to 300 characters. The Document Authority will see this request."} />
@@ -568,7 +568,8 @@ function MasterField({ options, value, onChange, ...props }: Omit<React.Componen
 function SavedConfirmation({ visit, onAnother }: { visit: ReceivingVisit; onAnother: () => void }) {
   return (
     <div className="mx-auto max-w-3xl">
-      <SuccessPanel title="Saved and sent to QC" next="QC takes a sample and enters moisture and impurity. Then the Gate weighs the empty truck."
+      <SuccessPanel title="Saved and sent to QC"
+        next="QC confirms the readings. Gate then confirms the available empty weight and exit details."
         actions={<>
           <Button size="lg" onClick={onAnother}>Record another truck</Button>
           <ButtonLink to={`/receiving/${visit.id}`} variant="secondary" size="lg">Open this entry</ButtonLink>
@@ -588,23 +589,30 @@ const normalizeGrade = (value: string) => value.trim().replace(/\s+/g, ' ').toUp
 
 function DataManPicker({ entries, materials, selected, picking, onPick }: { entries: DataManGateEntry[]; materials: string[]; selected: string; picking: string | null; onPick: (e: DataManGateEntry) => void }) {
   const grades = new Set(['OCC', 'OCCC', ...materials.map(normalizeGrade).filter((name) => paperGrade.test(name))]);
-  const open = entries.filter((e) => (!e.exited || !!e.visitId) && grades.has(normalizeGrade(e.material ?? '')));
+  const latestArrivalByVehicle = new Map<string, number>();
+  for (const entry of entries) {
+    const vehicle = normalizePlate(entry.vehicle);
+    const arrivedAt = Date.parse(entry.arrivedAt ?? '');
+    if (vehicle && Number.isFinite(arrivedAt)) {
+      latestArrivalByVehicle.set(vehicle, Math.max(arrivedAt, latestArrivalByVehicle.get(vehicle) ?? arrivedAt));
+    }
+  }
+  const open = entries.filter((e) => !e.gateConfirmed
+    && grades.has(normalizeGrade(e.material ?? ''))
+    && !(Date.parse(e.arrivedAt ?? '') < (latestArrivalByVehicle.get(normalizePlate(e.vehicle)) ?? 0)));
   if (!open.length) return <Note>No unconfirmed waste-paper trucks from DataMan in the last 7 days.</Note>;
   return (
     <ul className="flex max-h-[420px] flex-col gap-2 overflow-y-auto" aria-label="DataMan gate entries">
       {open.map((e) => (
         <li key={e.docId}>
-          <button type="button" onClick={() => onPick(e)} disabled={!!picking || !!e.visitId || e.gateConfirmed}
-            className={`flex w-full flex-wrap items-center gap-3 rounded-xl border-2 bg-surface p-3 text-left hover:border-brand-600 ${selected === e.docId ? 'border-brand-600 ring-2 ring-brand-600' : 'border-rule'}`}>
-            <NumberPlate value={e.vehicle} />
-            <span className="font-mono text-[15px]">{e.docId}</span>
-            <span className="text-[15px] text-ink-soft">{e.supplier || e.partyCode}{e.material ? ` · ${e.material}` : ''}</span>
-            <span className="ml-auto font-mono text-[14px] text-muted">{e.arrivedAt ? formatDateTime(e.arrivedAt) : ''}</span>
-            {picking === e.docId && <span className="text-[14px] text-muted">Reading DataMan…</span>}
-          </button>
-          {e.visitId && <Link to={`/receiving/${e.visitId}`} className="act inline-block px-3 py-2">
-            Already in register: open truck
-          </Link>}
+            <button type="button" onClick={() => onPick(e)} disabled={!!picking || e.gateConfirmed}
+              className={`flex w-full flex-wrap items-center gap-3 rounded-xl border-2 bg-surface p-3 text-left hover:border-brand-600 ${selected === e.docId ? 'border-brand-600 ring-2 ring-brand-600' : 'border-rule'}`}>
+              <NumberPlate value={e.vehicle} />
+              <span className="font-mono text-[15px]">{e.docId}</span>
+              <span className="text-[15px] text-ink-soft">{e.supplier || e.partyCode}{e.material ? ` · ${e.material}` : ''}</span>
+              <span className="ml-auto font-mono text-[14px] text-muted">{e.arrivedAt ? formatDateTime(e.arrivedAt) : ''}</span>
+              {picking === e.docId && <span className="text-[14px] text-muted">Reading DataMan…</span>}
+            </button>
         </li>
       ))}
     </ul>

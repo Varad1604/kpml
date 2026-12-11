@@ -7,6 +7,7 @@ import { CHANGE_PASSWORD_PATH } from '../../auth/guards';
 import { accountDisplayName, can, roleLabel } from '../../auth/permissions';
 import { config } from '../../config';
 import { navItems, roleQueueLinks } from './nav';
+import { MobileNav } from './MobileNav';
 import { PrototypeBanner } from './PrototypeBanner';
 import { Wordmark } from './BrandMark';
 import { cn } from '../ui/cn';
@@ -123,6 +124,7 @@ export function AppShell() {
           <Outlet />
         </div>
       </main>
+      <MobileNav />
       <VersionFooter />
     </div>
   );

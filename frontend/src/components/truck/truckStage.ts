@@ -5,7 +5,7 @@ import type { UiTone } from '../ui/tone';
 
 /** F-30 (v0.8.5): truck stage rules live outside the component file (fast refresh). */
 export type Actor = 'gate' | 'qc';
-export type TruckStage = 'done' | 'needs_grn' | 'rejected' | 'qc_recheck' | 'waiting_qc' | 'waiting_decision' | 'needs_tare' | 'ready_exit';
+export type TruckStage = 'done' | 'needs_grn' | 'rejected' | 'qc_recheck' | 'waiting_qc' | 'waiting_decision' | 'needs_tare' | 'plate_review' | 'ready_exit';
 
 export const stageLabel: Record<TruckStage, string> = {
   done: 'Complete',
@@ -15,6 +15,7 @@ export const stageLabel: Record<TruckStage, string> = {
   waiting_qc: 'Waiting for QC',
   waiting_decision: 'Waiting for QC decision',
   needs_tare: 'Weigh empty truck',
+  plate_review: 'Vehicle number review',
   ready_exit: 'Ready to leave',
 };
 
@@ -29,6 +30,7 @@ export function truckStage(v: ReceivingVisit): { stage: TruckStage; actor: Actor
   if (v.qcStatus === 'pending' || v.qcStatus === 'in_progress') return { stage: 'waiting_qc', actor: 'qc' };
   if (v.qcStatus === 'submitted') return { stage: 'waiting_decision', actor: 'qc' };
   if (!v.tareWeight) return { stage: 'needs_tare', actor: 'gate' };
+  if (v.plateOverrideNeedsReview) return { stage: 'plate_review', actor: 'gate' };
   return { stage: 'ready_exit', actor: 'gate' };
 }
 

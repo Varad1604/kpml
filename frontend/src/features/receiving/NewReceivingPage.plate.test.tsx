@@ -49,14 +49,14 @@ async function submitDuplicate() {
   fireEvent.change(screen.getByLabelText(/Reason for manual entry/), { target: { value: 'QA-R9 manual receipt' } });
   fireEvent.click(screen.getByText('Next'));
   fireEvent.click(screen.getByText('Save and send to QC'));
-  return screen.findByText('Vehicle already inside');
+  return screen.findByText('Earlier visit needs review');
 }
 
 it('shows the 409 message to a gate operator without an override', async () => {
   auth.roles = ['gate'];
   await submitDuplicate();
   expect(screen.getByText(/is already inside the plant/)).toBeTruthy();
-  expect(screen.getByRole('link', { name: /Open the entry already inside/ }).getAttribute('href')).toBe('/receiving/QA-R9-first');
+  expect(screen.getByRole('link', { name: /Open the earlier visit/ }).getAttribute('href')).toBe('/receiving/QA-R9-first');
   expect(screen.queryByLabelText(/Reason to allow a second entry/)).toBeNull();
 });
 

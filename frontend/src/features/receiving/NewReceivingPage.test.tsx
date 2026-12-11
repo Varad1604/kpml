@@ -230,6 +230,33 @@ it('allows a reasoned approved-supplier correction without writing back to DataM
   }
 });
 
+it('sends a truck to QC when DataMan recorded its GRN earlier', async () => {
+  const { api } = await import('../../api');
+  const previousCreate = api.createVisit;
+  const entry = { docId: 'QA-QC-hold', vehicle: 'KA562181', supplier: suppliers[0], material: 'OCC', gateConfirmed: false };
+  Object.assign(api, {
+    listDataManGateEntries: async () => [entry],
+    getGatePrefill: async () => ({ entry: { ...entry, arrivedAt: new Date().toISOString() }, material: 'WASTE KRAFT PAPER', weighment: { gross: '24000' } }),
+    createVisit: async (values: object) => ({ ...values, id: 'held-visit', createdAt: new Date().toISOString(), grnQcException: 'current' }),
+  });
+  try {
+    window.scrollTo = vi.fn();
+    render(<RouterProvider router={createMemoryRouter([{ path: '/', element: <NewReceivingPage /> }])} />);
+    fireEvent.click(await screen.findByRole('button', { name: /QA-QC-hold/ }));
+    await waitFor(() => expect((screen.getByLabelText(/Vehicle No/) as HTMLInputElement).value).toBe(entry.vehicle));
+    fireEvent.click(screen.getByText('Next'));
+    fireEvent.click(screen.getByText('Next'));
+    fireEvent.click(screen.getByText('Next'));
+    fireEvent.click(screen.getByText('Save and send to QC'));
+    expect(await screen.findByText('Saved and sent to QC')).toBeTruthy();
+    expect(screen.queryByText('Saved — GRN review needed before QC')).toBeNull();
+  } finally {
+    api.createVisit = previousCreate;
+    delete api.listDataManGateEntries;
+    delete api.getGatePrefill;
+  }
+});
+
 it('shows an invalid DataMan weight error instead of the waiting-for-weight message', async () => {
   const { api } = await import('../../api');
   const entry = { docId: 'QA-R64-invalid-weight', vehicle: 'MH20AB1234', partyCode: 'P1', supplier: suppliers[0], material: 'OCC', gateConfirmed: false };
@@ -260,23 +287,39 @@ it('shows already synced trucks in the normal New Truck flow', async () => {
   Object.assign(api, {
     listDataManGateEntries: async () => [
       { docId: 'QA-R64-open', gateNo: 'QA-R64-open', vehicle: 'MH20AB1234', partyCode: 'P1', arrivedAt: null, exited: false, visitId: null, material: 'OCC', gateConfirmed: false },
-      { docId: 'QA-R64-existing', gateNo: 'QA-R64-existing', vehicle: 'MH20AB1235', partyCode: 'P1', arrivedAt: null, exited: false, visitId: 'existing-visit', material: ' waste  kraft paper ', gateConfirmed: false },
-      { docId: 'QA-R64-confirmed', gateNo: 'QA-R64-confirmed', vehicle: 'MH20AB1236', partyCode: 'P1', arrivedAt: null, exited: false, visitId: 'confirmed-visit', material: 'OCCC', gateConfirmed: true },
+      { docId: 'QA-R64-existing', gateNo: 'QA-R64-existing', vehicle: 'MH20AB1235', partyCode: 'P1', arrivedAt: '2026-12-11T04:00:00Z', exited: false, visitId: 'existing-visit', material: ' waste  kraft paper ', gateConfirmed: false },
+      { docId: 'QA-R64-confirmed', gateNo: 'QA-R64-confirmed', vehicle: 'MH20AB1236', partyCode: 'P1', arrivedAt: '2026-12-11T04:00:00Z', exited: false, visitId: 'confirmed-visit', material: 'OCCC', gateConfirmed: true },
+      { docId: 'QA-older-import', vehicle: 'mh20 ab 1235', arrivedAt: '2026-12-06T04:00:00Z', exited: false, visitId: 'older-visit', material: 'OCC', gateConfirmed: false },
+      { docId: 'QA-before-confirmed', vehicle: 'MH20AB1236', arrivedAt: '2026-12-06T04:00:00Z', exited: false, visitId: 'older-confirmed-vehicle', material: 'OCC', gateConfirmed: false },
+      { docId: 'QA-completed-source', vehicle: 'MH20AB1237', arrivedAt: '2026-12-11T04:00:00Z', exited: true, visitId: 'completed-source-visit', material: 'OCC', gateConfirmed: false },
       { docId: 'QA-store', gateNo: 'QA-store', vehicle: 'MH16DP3770', material: '60 W MULTY LED FLOOD LIGHT', exited: false, gateConfirmed: false },
       { docId: 'QA-starch', gateNo: 'QA-starch', vehicle: 'MH20AB1234', material: 'MAIZE STARCH', exited: false, gateConfirmed: false },
     ],
+    getGatePrefill: vi.fn(async () => ({
+      entry: { docId: 'QA-R64-existing', vehicle: 'MH20AB1235', supplier: suppliers[0], arrivedAt: new Date().toISOString() },
+      material: 'OCC', weighment: { gross: '24000' },
+    })),
   });
   try {
-    render(<RouterProvider router={createMemoryRouter([{ path: '/', element: <NewReceivingPage /> }])} />);
+    render(<RouterProvider router={createMemoryRouter([
+      { path: '/', element: <NewReceivingPage /> },
+      { path: '/receiving/existing-visit', element: <h1>Existing truck details</h1> },
+    ])} />);
     expect(await screen.findByRole('button', { name: /QA-R64-open/ })).toBeTruthy();
-    expect((screen.getByRole('button', { name: /QA-R64-existing/ }) as HTMLButtonElement).disabled).toBe(true);
-    expect(screen.getAllByRole('link', { name: 'Already in register: open truck' }).map((link) => link.getAttribute('href')))
-      .toContain('/receiving/existing-visit');
-    expect((screen.getByRole('button', { name: /QA-R64-confirmed/ }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByRole('button', { name: /QA-R64-existing/ })).toBeTruthy();
+    expect(screen.queryByText('QA-R64-confirmed')).toBeNull();
     expect(screen.queryByText('QA-store')).toBeNull();
     expect(screen.queryByText('QA-starch')).toBeNull();
+    expect(screen.queryByText('QA-older-import')).toBeNull();
+    expect(screen.queryByText('QA-before-confirmed')).toBeNull();
+    expect(screen.getByRole('button', { name: /QA-completed-source/ })).toBeTruthy();
+    fireEvent.click(screen.getByText('QA-R64-existing'));
+    await waitFor(() => expect((screen.getByLabelText(/Vehicle No/) as HTMLInputElement).value).toBe('MH20AB1235'));
+    expect(screen.queryByRole('heading', { name: 'Existing truck details' })).toBeNull();
+    expect(api.getGatePrefill).toHaveBeenCalledWith('QA-R64-existing');
   } finally {
     delete api.listDataManGateEntries;
+    delete api.getGatePrefill;
   }
 });
 

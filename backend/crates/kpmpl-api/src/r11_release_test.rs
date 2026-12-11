@@ -10,6 +10,234 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore = "requires disposable PostgreSQL"]
+async fn dataman_vehicle_number_can_complete_gate_exit(pool: PgPool) -> TestResult {
+    let reference = "DHOGate  2026    97706";
+    let prefill = json!({"entry":{"docId":reference,"vehicle":"KA562181","supplier":"QA-R10 supplier",
+        "arrivedAt":chrono::Utc::now()-chrono::Duration::hours(1)},
+        "material":"WASTE KRAFT","weighment":{"gross":"35170","tare":"10950"}});
+    let root = std::env::temp_dir().join(format!("kpmpl-source-plate-{}",Uuid::now_v7()));
+    let server = super::r10_plate_test::server_with_prefills(&pool,&root,
+        [(reference.to_string(),prefill)].into_iter().collect());
+    let gate = login_as(&server,&pool,"source-plate-gate","gate").await?;
+    let saved = create(&server,&gate,reference,"KA562181",None).await;
+    saved.assert_status(StatusCode::CREATED);
+    let body = saved.json::<Value>();
+    assert_eq!(body["data"]["plateOverrideNeedsReview"],false);
+    let id = body["data"]["id"].as_str().ok_or("visit id")?;
+    sqlx::query("UPDATE receiving_visits SET qc_status='accepted',tare_weight_value='10950',version=version+1
+        WHERE id=$1::uuid").bind(id).execute(&pool).await?;
+    let version: i32 = sqlx::query_scalar("SELECT version FROM receiving_visits WHERE id=$1::uuid")
+        .bind(id).fetch_one(&pool).await?;
+    let path = format!("/api/v1/receiving-visits/{id}/exit");
+    write(&server,&path,&gate,&version.to_string(),
+        json!({"physicalExitAt":chrono::Utc::now(),"millChecksConfirmed":true})).await.assert_status_ok();
+    Ok(())
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore = "requires disposable PostgreSQL"]
+async fn dataman_recording_order_allows_qc_without_extra_approval(pool: PgPool) -> TestResult {
+    let reference = "DHOGate  2026    97704";
+    let id: Uuid = sqlx::query_scalar("INSERT INTO receiving_visits
+        (official_gate_entry_ref,vehicle_number,supplier_display_name,material_display_name,created_by,arrived_at)
+        VALUES ($1,'MH04HD8771','QA-R10 supplier','WASTE KRAFT','erp_automation',now()) RETURNING id")
+        .bind(reference).fetch_one(&pool).await?;
+    sqlx::query("INSERT INTO receiving_grn_exceptions(visit_id,grn_key,grn_ref)
+        VALUES ($1,kpmpl_grn_key('11120002'),'11120002')")
+        .bind(id).execute(&pool).await?;
+    let prefill = json!({"entry":{"docId":reference,"vehicle":"MH04HD8771","supplier":"QA-R10 supplier"},
+        "material":"WASTE KRAFT","weighment":{"gross":"21000"}});
+    let root = std::env::temp_dir().join(format!("kpmpl-qc-handoff-{id}"));
+    let server = super::r10_plate_test::server_with_prefills(&pool, &root,
+        [(reference.to_string(),prefill)].into_iter().collect());
+    let gate = login_as(&server, &pool, "handoff-gate", "gate").await?;
+    let qc = login_as(&server, &pool, "handoff-qc", "qc").await?;
+    let queue_path = "/api/v1/qc/queue?status=pending";
+    let imported = server.get(queue_path).add_header("cookie",&qc).await.json::<Value>();
+    assert_eq!(imported["data"]["total"],0);
+    let saved = create(&server,&gate,reference,"MH04HD8771",None).await;
+    saved.assert_status(StatusCode::CREATED);
+    let body = saved.json::<Value>();
+    assert!(body["data"]["grnQcException"].is_null());
+    let queue = server.get(queue_path).add_header("cookie",&qc).await;
+    queue.assert_status_ok();
+    let queue = queue.json::<Value>();
+    assert_eq!(queue["data"]["total"],1);
+    assert_eq!(queue["data"]["data"][0]["visit"]["id"],id.to_string());
+    assert!(queue["data"]["data"][0]["visit"]["grnQcException"].is_null());
+    let path = format!("/api/v1/receiving-visits/{id}/qc-inspections");
+    let version = body["data"]["version"].to_string();
+    let readings = json!({"intent":"submit","remarks":"Source readings checked against the DataMan lab record.","measurements":[
+        {"code":"moisture","value":"0","unit":"percent"},
+        {"code":"impurity","value":"0","unit":"percent"}]});
+    let submitted = write(&server,&path,&qc,&version,readings).await;
+    submitted.assert_status_ok();
+    let inspection: Uuid = sqlx::query_scalar("SELECT id FROM qc_inspections WHERE visit_id=$1")
+        .bind(id).fetch_one(&pool).await?;
+    let version: i32 = sqlx::query_scalar("SELECT version FROM receiving_visits WHERE id=$1")
+        .bind(id).fetch_one(&pool).await?;
+    let reviewer = login_as(&server,&pool,"handoff-reviewer","qc_reviewer").await?;
+    write(&server,&format!("/api/v1/qc-inspections/{inspection}/decisions"),&reviewer,&version.to_string(),
+        json!({"outcome":"accepted","reason":""})).await.assert_status_ok();
+    Ok(())
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore = "requires disposable PostgreSQL"]
+async fn dataman_recording_order_allows_completed_source_visit(pool: PgPool) -> TestResult {
+    let reference = "DHOGate  2026    97705";
+    let exit = chrono::Utc::now() - chrono::Duration::hours(1);
+    let prefill = json!({"entry":{"docId":reference,"vehicle":"MH04HD8772",
+        "supplier":"QA-R10 supplier","arrivedAt":exit-chrono::Duration::hours(2),"exitedAt":exit},
+        "material":"WASTE KRAFT","weighment":{"gross":"21000","tare":"8000"},
+        "challan":{"grn":"11120003"}});
+    let root = std::env::temp_dir().join(format!("kpmpl-completed-{}",Uuid::now_v7()));
+    let server = super::r10_plate_test::server_with_prefills(&pool,&root,
+        [(reference.to_string(),prefill)].into_iter().collect());
+    let gate = login_as(&server,&pool,"completed-gate","gate").await?;
+    let qc = login_as(&server,&pool,"completed-qc","qc").await?;
+    let saved = create(&server,&gate,reference,"MH04HD8772",None).await;
+    saved.assert_status(StatusCode::CREATED);
+    let body = saved.json::<Value>();
+    assert_eq!(body["data"]["exitStatus"],"exited");
+    let id = body["data"]["id"].as_str().ok_or("visit id")?;
+    let stored: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(
+        "SELECT physical_exit_at FROM receiving_visits WHERE id=$1::uuid")
+        .bind(id).fetch_one(&pool).await?;
+    assert!(stored.is_some());
+    let queue = server.get("/api/v1/qc/queue?status=pending").add_header("cookie",&qc).await.json::<Value>();
+    assert_eq!(queue["data"]["total"],1);
+    let path = format!("/api/v1/receiving-visits/{id}/qc-inspections");
+    write(&server,&path,&qc,&body["data"]["version"].to_string(),json!({"intent":"submit","remarks":"Source readings checked against the DataMan lab record.","measurements":[
+        {"code":"moisture","value":"10","unit":"percent"},
+        {"code":"impurity","value":"2","unit":"percent"}]})).await.assert_status_ok();
+    Ok(())
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore = "requires disposable PostgreSQL"]
+async fn dataman_recording_order_migrates_earlier_flags(pool: PgPool) -> TestResult {
+    let id = visit(&pool,"pending",None,0).await?;
+    for state in ["pending","deferred","held","void"] {
+        sqlx::query("INSERT INTO receiving_grn_exceptions(visit_id,grn_key,grn_ref,state)
+            VALUES ($1,kpmpl_grn_key($2),$2,$3)")
+            .bind(id).bind(format!("QA-{state}")).bind(state).execute(&pool).await?;
+    }
+    sqlx::raw_sql(include_str!("../../../migrations/20261211000001_dataman_recording_order.sql"))
+        .execute(&pool).await?;
+    for (reference, expected) in [("QA-pending","source_recorded"),("QA-deferred","source_recorded"),("QA-held","held"),("QA-void","void")] {
+        let state: String = sqlx::query_scalar("SELECT state FROM receiving_grn_exceptions WHERE visit_id=$1 AND grn_key=kpmpl_grn_key($2)")
+            .bind(id).bind(reference).fetch_one(&pool).await?;
+        assert_eq!(state,expected);
+    }
+    let (qc_blocked, void_blocked): (bool,bool) = sqlx::query_as(
+        "SELECT kpmpl_grn_exception_blocks($1,NULL),kpmpl_grn_exception_blocks($1,'QA-void')")
+        .bind(id).fetch_one(&pool).await?;
+    assert!(!qc_blocked);
+    assert!(void_blocked);
+    Ok(())
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore = "requires disposable PostgreSQL"]
+async fn new_dataman_arrival_reconciles_only_unworked_imports(pool: PgPool) -> TestResult {
+    let now = chrono::Utc::now();
+    let mut prefills = std::collections::HashMap::new();
+    let cases = ["import", "confirmed", "inspection", "manual", "no_source_time", "newer_import", "voided", "old_inspection"];
+    let mut ids = Vec::new();
+    for (index, kind) in cases.iter().enumerate() {
+        let plate = format!("MH04HD{}", 8800 + index);
+        let reference = format!("DHOGate  2026    {}", 98000 + index);
+        let arrival = match *kind {
+            "newer_import" => now,
+            "old_inspection" => now - chrono::Duration::days(10),
+            _ => now - chrono::Duration::days(2),
+        };
+        let creator = if *kind == "manual" { "fixture" } else { "erp_automation" };
+        let old_id: Uuid = sqlx::query_scalar("INSERT INTO receiving_visits
+            (official_gate_entry_ref,vehicle_number,supplier_display_name,material_display_name,created_by,arrived_at)
+            VALUES ($1,$2,'QA-R10 supplier','WASTE KRAFT',$3,$4) RETURNING id")
+            .bind(format!("QA-HISTORY-{kind}")).bind(&plate).bind(creator).bind(arrival)
+            .fetch_one(&pool).await?;
+        if *kind == "confirmed" {
+            sqlx::query("INSERT INTO timeline_events (visit_id,at,actor,action,source)
+                VALUES ($1,now(),'gate','gate_confirmed','app')")
+                .bind(old_id).execute(&pool).await?;
+        }
+        if matches!(*kind, "inspection" | "old_inspection") {
+            sqlx::query("INSERT INTO qc_inspections (visit_id) VALUES ($1)")
+                .bind(old_id).execute(&pool).await?;
+        }
+        if *kind == "voided" {
+            sqlx::query("UPDATE receiving_visits SET voided_at=now() WHERE id=$1")
+                .bind(old_id).execute(&pool).await?;
+        }
+        let source_time = if *kind == "no_source_time" { Value::Null } else { json!(now - chrono::Duration::hours(1)) };
+        prefills.insert(reference.clone(), json!({
+            "entry":{"docId":reference,"vehicle":plate,"supplier":"QA-R10 supplier",
+                "arrivedAt":source_time,"exitedAt":null},
+            "material":"WASTE KRAFT","weighment":{"gross":"21000"}
+        }));
+        ids.push((old_id, reference, plate));
+    }
+    let root = std::env::temp_dir().join(format!("kpmpl-history-{}", Uuid::now_v7()));
+    let server = super::r10_plate_test::server_with_prefills(&pool, &root, prefills);
+    let cookie = login_as(&server, &pool, "history-gate", "gate").await?;
+    for (kind, (id, reference, plate)) in cases.iter().zip(ids) {
+        let response = create(&server, &cookie, &reference, &plate, None).await;
+        let expected = if matches!(*kind, "import" | "voided") { StatusCode::CREATED } else { StatusCode::CONFLICT };
+        assert_eq!(response.status_code(), expected, "{kind}: {}", response.text());
+        let (exit_status, exit_at): (String, Option<chrono::DateTime<chrono::Utc>>) = sqlx::query_as(
+            "SELECT exit_status,physical_exit_at FROM receiving_visits WHERE id=$1")
+            .bind(id).fetch_one(&pool).await?;
+        assert_eq!(exit_status, "on_premises");
+        assert!(exit_at.is_none(), "the earlier exit must remain unknown");
+        let queue_count: i64 = sqlx::query_scalar("SELECT count(*) FROM erp_reconciliation_queue
+            WHERE local_ref=$1 AND discrepancy_type='missing_exit' AND status='open'")
+            .bind(id.to_string()).fetch_one(&pool).await?;
+        assert_eq!(queue_count, i64::from(*kind == "import"), "{kind}");
+        if *kind == "import" {
+            create(&server, &cookie, &reference, &plate, None).await.assert_status(StatusCode::CONFLICT);
+            let count: i64 = sqlx::query_scalar("SELECT count(*) FROM erp_reconciliation_queue WHERE local_ref=$1")
+                .bind(id.to_string()).fetch_one(&pool).await?;
+            assert_eq!(count, 1);
+        }
+    }
+    Ok(())
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore = "requires disposable PostgreSQL"]
+async fn synced_truck_is_confirmed_once_in_new_receiving(pool: PgPool) -> TestResult {
+    let reference = "DHOGate  2026    98765";
+    let id: Uuid = sqlx::query_scalar("INSERT INTO receiving_visits
+        (official_gate_entry_ref,vehicle_number,supplier_display_name,material_display_name,created_by)
+        VALUES ($1,'MH04HD8771','QA-R10 supplier','WASTE KRAFT','dataman') RETURNING id")
+        .bind(reference).fetch_one(&pool).await?;
+    let prefill = json!({"entry":{"docId":reference,"vehicle":"MH04HD8771",
+        "supplier":"QA-R10 supplier","partyCode":"P1","exited":false},
+        "material":"WASTE KRAFT","weighment":{"gross":"21000"}});
+    let root = std::env::temp_dir().join(format!("kpmpl-confirm-{id}"));
+    let server = super::r10_plate_test::server_with_prefills(
+        &pool, &root, [(reference.to_string(), prefill)].into_iter().collect());
+    let cookie = login_as(&server, &pool, "confirm-synced", "gate").await?;
+    let (a, b) = tokio::join!(
+        create(&server, &cookie, reference, "MH04HD8771", None),
+        create(&server, &cookie, reference, "MH04HD8771", None)
+    );
+    let (saved, duplicate) = if a.status_code() == StatusCode::CREATED { (a, b) } else { (b, a) };
+    saved.assert_status(StatusCode::CREATED);
+    assert_eq!(saved.json::<Value>()["data"]["id"], id.to_string());
+    duplicate.assert_status(StatusCode::CONFLICT);
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM timeline_events
+        WHERE visit_id=$1 AND action='gate_confirmed' AND source='app'")
+        .bind(id).fetch_one(&pool).await?;
+    assert_eq!(count, 1);
+    Ok(())
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore = "requires disposable PostgreSQL"]
 async fn tare_does_not_unlock_exit_or_grn_while_qc_is_pending(pool: PgPool) -> TestResult {
     let server = server(&pool);
     let cookie = login_as(&server, &pool, "tare-before-decision", "gate").await?;

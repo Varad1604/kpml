@@ -805,7 +805,8 @@ impl ErpRepo {
                 WHERE GIDocId IN (SELECT DocId FROM recent)
                 GROUP BY GIDocId
             )
-            SELECT g.DocId, CONVERT(varchar(10), g.GateOutDate, 23) AS ExitDate, g.GateOutTime,
+            SELECT g.DocId, CONVERT(nvarchar(100), g.VehicleNo) AS VehicleNo,
+                   CONVERT(varchar(10), g.GateOutDate, 23) AS ExitDate, g.GateOutTime,
                    LTRIM(RTRIM(g.PartyCode)) AS PartyCode, s.PartyName,
                    CONVERT(nvarchar(500), LTRIM(RTRIM(g.Remark))) AS Remark,
                    COALESCE(
@@ -839,6 +840,7 @@ impl ErpRepo {
             let exit_time = Self::s(row, "GateOutTime");
             Some(serde_json::json!({
                 "doc_id": Self::s(row, "DocId"),
+                "vehicle": Self::s(row, "VehicleNo"),
                 "party_code": Self::opt(row, "PartyCode"),
                 "supplier": Self::opt(row, "PartyName").filter(|n| !n.trim().is_empty()),
                 "material": Self::opt(row, "Material").filter(|n| !n.trim().is_empty()),

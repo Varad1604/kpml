@@ -1291,19 +1291,25 @@ pub async fn create_visit(
     if crate::dataman_checks::is_dataman_lookalike(&input.official_gate_entry_ref) {
         return err(crate::dataman_checks::lookalike_error("officialGateEntryRef"));
     }
-    match sqlx::query_scalar::<_, Uuid>(EXISTING_GATE_VISIT)
-        .bind(&input.official_gate_entry_ref).fetch_optional(&state.pool).await
-    {
-        Ok(Some(id)) => return err(duplicate_gate_entry(id)),
-        Ok(None) => {}
-        Err(_) => return err(accounting_database_error()),
-    }
     let gate_lookup = dataman_gate_prefill(&state, &input.official_gate_entry_ref).await;
     let checked = match crate::dataman_checks::gate_entry_check(&input.official_gate_entry_ref, gate_lookup) {
         Ok(found) => found,
         Err(error) => return err(error),
     };
     let checked_from_dataman = checked.is_some();
+    let source_vehicle = checked.as_ref().and_then(|dm| dm["entry"]["vehicle"].as_str())
+        .map(kpmpl_domain::plate_key);
+    let source_exit_at = checked.as_ref().and_then(|dm| dm["entry"]["exitedAt"].as_str())
+        .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
+        .map(|time| time.with_timezone(&chrono::Utc));
+    let verified_history_cutoff = checked.as_ref().and_then(|dm| {
+        let source_plate = dm["entry"]["vehicle"].as_str()?;
+        if kpmpl_domain::plate_key(source_plate) != kpmpl_domain::plate_key(&input.vehicle_number) {
+            return None;
+        }
+        chrono::DateTime::parse_from_rfc3339(dm["entry"]["arrivedAt"].as_str()?)
+            .ok().map(|time| time.with_timezone(&chrono::Utc))
+    });
     let mut dataman_supplier_original = None;
     {
         if let Some(dm) = checked {
@@ -1399,9 +1405,13 @@ pub async fn create_visit(
     // Round 10 R10-1: a typed plate (manual entry, or a DataMan plate corrected at the gate)
     // must be in an Indian format unless a supervisor accepts it with a reason. A plate read
     // from DataMan is saved as DataMan holds it.
-    let plate_format_override = match check_plate_format(&user, vehicle, input.plate_format_override_reason.as_deref(), true) {
-        Ok(used) => used,
-        Err(error) => return err(error),
+    let plate_format_override = if source_vehicle.as_deref() == Some(vehicle) {
+        None
+    } else {
+        match check_plate_format(&user, vehicle, input.plate_format_override_reason.as_deref(), true) {
+            Ok(used) => used,
+            Err(error) => return err(error),
+        }
     };
     let now = chrono::Utc::now();
     let arrived_at = match input.arrived_at.as_deref() {
@@ -1447,20 +1457,39 @@ pub async fn create_visit(
     {
         return err(accounting_database_error());
     }
-    match sqlx::query_scalar::<_, Uuid>(EXISTING_GATE_VISIT)
+    let existing_id = match sqlx::query_scalar::<_, Uuid>(EXISTING_GATE_VISIT)
         .bind(&input.official_gate_entry_ref).fetch_optional(&mut *tx).await
     {
-        Ok(Some(id)) => return err(duplicate_gate_entry(id)),
-        Ok(None) => {}
+        Ok(id) => id,
         Err(_) => return err(accounting_database_error()),
+    };
+    if let Some(id) = existing_id {
+        let confirmed = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM timeline_events WHERE visit_id = $1
+             AND action IN ('created', 'gate_confirmed') AND source = 'app')",
+        ).bind(id).fetch_one(&mut *tx).await;
+        match confirmed {
+            Ok(false) if checked_from_dataman => {}
+            Ok(_) => return err(duplicate_gate_entry(id)),
+            Err(_) => return err(accounting_database_error()),
+        }
     }
 
     // S7-1: one open visit per normalised plate unless a supervisor overrides with a reason.
-    let plate_override = match check_open_plate(
-        &mut tx, &user, vehicle, None, &input.official_gate_entry_ref, input.duplicate_override_reason.as_deref(),
-    ).await {
-        Ok(used) => used,
-        Err(error) => return err(error),
+    let plate_override = if source_exit_at.is_some() {
+        None
+    } else {
+        match check_open_plate(
+            &mut tx, &user, vehicle, OpenPlateCheck {
+                exclude_id: None,
+                exclude_gate_ref: &input.official_gate_entry_ref,
+                override_reason: input.duplicate_override_reason.as_deref(),
+                verified_history_cutoff,
+            },
+        ).await {
+            Ok(used) => used,
+            Err(error) => return err(error),
+        }
     };
 
     if from_dataman {
@@ -1477,18 +1506,29 @@ pub async fn create_visit(
     }
 
     // The unique constraint is the final guard against a concurrent visit insert.
-    let new_id = Uuid::now_v7();
-    let result = sqlx::query(
+    let new_id = existing_id.unwrap_or_else(Uuid::now_v7);
+    let write_sql = if existing_id.is_some() {
+        "UPDATE receiving_visits SET official_gate_entry_ref = $2, vehicle_number = $3,
+         supplier_display_name = $4, material_display_name = $5, challan_ref = $6,
+         po_ref = $7, arrived_at = $8, gross_weight_value = $9, gross_weight_unit = 'kg',
+         notes = $10, created_by = $11, updated_at = now(), version = version + 1,
+         physical_exit_at = COALESCE(physical_exit_at, $12),
+         exit_status = CASE WHEN COALESCE(physical_exit_at, $12) IS NOT NULL THEN 'exited' ELSE exit_status END
+         WHERE id = $1 AND voided_at IS NULL AND gate_duplicate_of IS NULL RETURNING *"
+    } else {
         "INSERT INTO receiving_visits (
             id, official_gate_entry_ref, vehicle_number, supplier_display_name, material_display_name,
-            challan_ref, po_ref, arrived_at, gross_weight_value, gross_weight_unit, notes, created_by
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'kg', $10, $11)
-         ON CONFLICT DO NOTHING RETURNING *",
-    )
+            challan_ref, po_ref, arrived_at, gross_weight_value, gross_weight_unit, notes, created_by,
+            physical_exit_at, exit_status
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'kg', $10, $11, $12,
+                   CASE WHEN $12::timestamptz IS NOT NULL THEN 'exited' ELSE 'on_premises' END)
+         ON CONFLICT DO NOTHING RETURNING *"
+    };
+    let result = sqlx::query(write_sql)
     .bind(new_id).bind(&input.official_gate_entry_ref).bind(vehicle)
     .bind(input.supplier_display_name.trim()).bind(input.material_display_name.trim())
     .bind(&input.challan_ref).bind(&input.po_ref).bind(arrived_at).bind(&gross)
-    .bind(&input.notes).bind(&user.id).fetch_optional(&mut *tx).await;
+    .bind(&input.notes).bind(&user.id).bind(source_exit_at).fetch_optional(&mut *tx).await;
     let row = match result {
         Ok(Some(row)) => row,
         Ok(None) => {
@@ -1505,7 +1545,8 @@ pub async fn create_visit(
         }
     };
     let id = row.get::<Uuid, _>("id");
-    if let Err(error) = add_timeline_event_tx(&mut tx, Some(&id), None, &user.display_name, "created", None, "app").await {
+    let action = if existing_id.is_some() { "gate_confirmed" } else { "created" };
+    if let Err(error) = add_timeline_event_tx(&mut tx, Some(&id), None, &user.display_name, action, None, "app").await {
         tracing::error!(%error, "Gate entry timeline could not be recorded");
         return err(accounting_database_error());
     }
@@ -1532,6 +1573,12 @@ pub async fn create_visit(
         }
     }
     let Some(mut visit) = row_to_visit(&row) else { return err(accounting_database_error()) };
+    visit.grn_qc_exception = match sqlx::query_scalar::<_, Option<String>>(
+        &format!("SELECT {GRN_EXCEPTION_CLASS} FROM receiving_visits v WHERE v.id=$1"),
+    ).bind(id).fetch_one(&mut *tx).await {
+        Ok(class) => class,
+        Err(_) => return err(accounting_database_error()),
+    };
     visit.plate_override = plate_format_override.is_some();
     visit.plate_override_needs_review = visit.plate_override;
     visit.plate_override_requested_by = visit.plate_override.then(|| user.id.clone());
@@ -1571,20 +1618,37 @@ fn can_override_open_plate(user: &User) -> bool {
     user.roles().iter().any(|role| PLATE_OVERRIDE_ROLES.contains(&role.as_str()))
 }
 
-/// S7-1: an open visit is one still on the premises. Historic DataMan imports the QC queue
-/// already leaves out (over 7 days old, never touched by QC) do not count.
-const OPEN_PLATE_SQL: &str = "SELECT id, official_gate_entry_ref, vehicle_number FROM receiving_visits
+/// Unworked imports with missing exits can be reconciled when DataMan verifies a later
+/// arrival. Confirmed or worked visits keep the open-vehicle protection.
+const OPEN_PLATE_SQL: &str = "SELECT v.id, v.official_gate_entry_ref, v.vehicle_number,
+      COALESCE(v.arrived_at < $4::timestamptz AND v.created_by = 'erp_automation'
+        AND v.qc_status = 'pending'
+        AND NOT EXISTS (SELECT 1 FROM timeline_events t WHERE t.visit_id = v.id AND t.source = 'app')
+        AND NOT EXISTS (SELECT 1 FROM qc_inspections q WHERE q.visit_id = v.id)
+        AND NOT EXISTS (SELECT 1 FROM package_visits p WHERE p.visit_id = v.id), false) AS history_only
+    FROM receiving_visits v
     WHERE vehicle_number_key = $1 AND exit_status = 'on_premises'
+      AND physical_exit_at IS NULL AND voided_at IS NULL AND gate_duplicate_of IS NULL
       AND ($2::uuid IS NULL OR id <> $2) AND official_gate_entry_ref <> $3
       AND NOT (created_by = 'erp_automation' AND qc_status = 'pending'
-               AND COALESCE(arrived_at, created_at) < NOW() - INTERVAL '7 days')
-    ORDER BY COALESCE(arrived_at, created_at), id LIMIT 1";
+               AND COALESCE(arrived_at, created_at) < NOW() - INTERVAL '7 days'
+               AND NOT EXISTS (SELECT 1 FROM timeline_events t WHERE t.visit_id = v.id AND t.source = 'app')
+               AND NOT EXISTS (SELECT 1 FROM qc_inspections q WHERE q.visit_id = v.id)
+               AND NOT EXISTS (SELECT 1 FROM package_visits p WHERE p.visit_id = v.id))
+    ORDER BY COALESCE(arrived_at, created_at), id";
 
 /// A supervisor override of the one-open-visit-per-plate rule, to be audit-logged.
 pub(crate) struct OpenPlateOverride {
     reason: String,
     other_id: Uuid,
     other_gate_ref: String,
+}
+
+struct OpenPlateCheck<'a> {
+    exclude_id: Option<Uuid>,
+    exclude_gate_ref: &'a str,
+    override_reason: Option<&'a str>,
+    verified_history_cutoff: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 /// S7-1: refuse a second open visit for the same normalised plate (409) unless a supervisor
@@ -1594,10 +1658,9 @@ async fn check_open_plate(
     tx: &mut sqlx::PgConnection,
     user: &User,
     vehicle: &str,
-    exclude_id: Option<Uuid>,
-    exclude_gate_ref: &str,
-    override_reason: Option<&str>,
+    check: OpenPlateCheck<'_>,
 ) -> Result<Option<OpenPlateOverride>, ApiError> {
+    let OpenPlateCheck { exclude_id, exclude_gate_ref, override_reason, verified_history_cutoff } = check;
     let key = kpmpl_domain::plate_key(vehicle);
     if key.is_empty() {
         return Ok(None);
@@ -1605,10 +1668,28 @@ async fn check_open_plate(
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
         .bind(format!("open-plate:{key}")).execute(&mut *tx).await
         .map_err(|_| accounting_database_error())?;
-    let other = sqlx::query_as::<_, (Uuid, String, String)>(OPEN_PLATE_SQL)
-        .bind(&key).bind(exclude_id).bind(exclude_gate_ref)
-        .fetch_optional(&mut *tx).await
+    let conflicts = sqlx::query_as::<_, (Uuid, String, String, bool)>(OPEN_PLATE_SQL)
+        .bind(&key).bind(exclude_id).bind(exclude_gate_ref).bind(verified_history_cutoff)
+        .fetch_all(&mut *tx).await
         .map_err(|_| accounting_database_error())?;
+    let mut other = None;
+    for (id, reference, plate, history_only) in conflicts {
+        if history_only {
+            let detail = format!(
+                "Imported visit {reference} for {plate} has no recorded exit. A later DataMan entry {exclude_gate_ref} was verified for New Receiving. Verify the earlier visit against gate records."
+            );
+            sqlx::query("INSERT INTO erp_reconciliation_queue
+                (table_name, erp_ref, local_ref, discrepancy_type, discrepancy_detail)
+                SELECT 'GateInOut', $1, $2, 'missing_exit', $3
+                WHERE NOT EXISTS (SELECT 1 FROM erp_reconciliation_queue
+                    WHERE table_name='GateInOut' AND erp_ref=$1
+                    AND discrepancy_type='missing_exit' AND status='open')")
+                .bind(&reference).bind(id.to_string()).bind(detail)
+                .execute(&mut *tx).await.map_err(|_| accounting_database_error())?;
+        } else if other.is_none() {
+            other = Some((id, reference, plate));
+        }
+    }
     let Some((other_id, other_gate_ref, other_vehicle)) = other else { return Ok(None) };
     let can_override = can_override_open_plate(user);
     match override_reason.map(str::trim).filter(|reason| !reason.is_empty()) {
@@ -1618,13 +1699,13 @@ async fn check_open_plate(
         },
         _ => {
             let next = if can_override {
-                "Record its exit first, or enter a reason (at least 10 characters) to allow a second entry."
+                "Verify the earlier visit against the gate records, or enter a reason (at least 10 characters) to allow a second entry."
             } else {
-                "Record its exit first, or ask the Gate Operator + Document Authority to allow a second entry with a reason."
+                "Ask the Gate Operator + Document Authority to reconcile the earlier visit or allow a second entry with a reason."
             };
             Err(ApiError::new(
                 "VEHICLE_ALREADY_INSIDE",
-                &format!("Vehicle {other_vehicle} is already inside the plant (Gate Entry No. {other_gate_ref}). {next}"),
+                &format!("Vehicle {other_vehicle} has an earlier open visit in KPMPL (Gate Entry No. {other_gate_ref}) with no recorded exit. {next}"),
                 409,
             ).with_meta(json!({
                 "existingId": other_id,
@@ -2099,7 +2180,12 @@ pub async fn correct_visit(
     let old_vehicle: String = row.try_get("vehicle_number").unwrap_or_default();
     let still_inside = row.try_get::<String, _>("exit_status").is_ok_and(|exit| exit == "on_premises");
     let plate_override = if still_inside && kpmpl_domain::plate_key(&old_vehicle) != kpmpl_domain::plate_key(&input.vehicle_number) {
-        match check_open_plate(&mut tx, &user, &input.vehicle_number, Some(id_uuid), "", input.duplicate_override_reason.as_deref()).await {
+        match check_open_plate(&mut tx, &user, &input.vehicle_number, OpenPlateCheck {
+            exclude_id: Some(id_uuid),
+            exclude_gate_ref: "",
+            override_reason: input.duplicate_override_reason.as_deref(),
+            verified_history_cutoff: None,
+        }).await {
             Ok(used) => used,
             Err(error) => return err(error),
         }
@@ -2264,7 +2350,11 @@ pub async fn get_reference_data(
 // ============================================================================
 
 const QC_WAITING_PREDICATE: &str = "qc_status = 'pending'
-    AND NOT kpmpl_grn_exception_blocks(id, NULL)
+    AND voided_at IS NULL AND gate_duplicate_of IS NULL
+    AND (created_by <> 'erp_automation'
+         OR id IN (SELECT t.visit_id FROM timeline_events t
+                   WHERE t.source='app' AND t.action IN ('created','gate_confirmed'))
+         OR id IN (SELECT q.visit_id FROM qc_inspections q))
     AND NOT (created_by = 'erp_automation' AND exit_status = 'exited')";
 fn qc_accepted(status: &str) -> bool {
     matches!(status, "accepted" | "accepted_with_deduction")
@@ -2619,6 +2709,14 @@ pub async fn record_exit(
 
     if let Err(error) = add_timeline_event_tx(&mut *tx, Some(&id_uuid), None, &user.display_name, "exit_recorded", Some(&format!("millChecksConfirmed={}", input.mill_checks_confirmed)), "app").await {
         tracing::error!(%error, "Timeline write failed");
+        return err(accounting_database_error());
+    }
+
+    if sqlx::query("UPDATE erp_reconciliation_queue SET status='resolved', resolved_at=now(),
+        resolved_by=$2, updated_at=now() WHERE table_name='GateInOut'
+        AND discrepancy_type='missing_exit' AND status='open' AND local_ref=$1")
+        .bind(id_uuid.to_string()).bind(&user.id).execute(&mut *tx).await.is_err()
+    {
         return err(accounting_database_error());
     }
 
@@ -3168,7 +3266,7 @@ impl WorkListQuery {
 
 fn qc_queue_visit_filter() -> String {
     format!("(({QC_WAITING_PREDICATE}) OR (v.qc_status IN ('in_progress','submitted','returned')
-        AND NOT kpmpl_grn_exception_blocks(v.id, NULL)))")
+        AND v.voided_at IS NULL AND v.gate_duplicate_of IS NULL))")
 }
 
 /// GET /qc/queue
@@ -3308,10 +3406,12 @@ pub async fn submit_qc(
     if let Err(error) = check_visit_version(&visit, &headers) {
         return err(error);
     }
-    if visit.get::<String, _>("exit_status") != "on_premises"
+    let dataman_catchup = crate::dataman_checks::is_dataman_gate_ref(&visit.get::<String, _>("official_gate_entry_ref"))
+        && visit.get::<Option<chrono::DateTime<chrono::Utc>>, _>("physical_exit_at").is_some();
+    if (visit.get::<String, _>("exit_status") != "on_premises" && !dataman_catchup)
         || !matches!(visit.get::<String, _>("qc_status").as_str(), "pending" | "in_progress" | "returned")
     {
-        return err(gate_rule("QC readings can only be changed while the truck is on the premises and QC is open."));
+        return err(gate_rule("QC readings can only be changed while QC is open for this visit."));
     }
     match grn_exception_blocks(&mut tx, visit_uuid, None).await {
         Ok(false) => {}

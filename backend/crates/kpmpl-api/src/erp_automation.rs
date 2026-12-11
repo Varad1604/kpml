@@ -349,11 +349,7 @@ impl ErpAutomation {
         sqlx::query(
             "INSERT INTO receiving_grn_exceptions (visit_id,grn_key,grn_ref,state)
              SELECT v.id,kpmpl_grn_key(s.grn_ref),BTRIM(s.grn_ref),
-                    CASE WHEN v.exit_status='on_premises' AND v.physical_exit_at IS NULL
-                         AND s.exited_at IS NULL
-                         AND (COALESCE(v.arrived_at,v.created_at) AT TIME ZONE 'Asia/Kolkata')::date
-                             >= (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')::date - 2
-                    THEN 'pending' ELSE 'deferred' END
+                    'source_recorded'
              FROM jsonb_to_recordset($1) AS s(doc_id text, grn_ref text, exited_at timestamptz)
              JOIN receiving_visits v ON v.official_gate_entry_ref=s.doc_id
              WHERE kpmpl_grn_key(s.grn_ref) IS NOT NULL
@@ -463,6 +459,36 @@ impl ErpAutomation {
     .execute(&mut *tx)
     .await
     .map_err(|error| error.to_string())?;
+        sqlx::query("UPDATE erp_reconciliation_queue q
+            SET status='resolved', resolved_at=now(), resolved_by='erp_automation', updated_at=now()
+            FROM jsonb_to_recordset($1) AS source(doc_id text, exited_at timestamptz)
+            WHERE q.table_name='GateInOut' AND q.discrepancy_type='missing_exit' AND q.status='open'
+              AND kpmpl_gate_entry_key(q.erp_ref)=kpmpl_gate_entry_key(source.doc_id)
+              AND source.exited_at IS NOT NULL")
+            .bind(sqlx::types::Json(rows)).execute(&mut *tx).await
+            .map_err(|error| error.to_string())?;
+        sqlx::query("WITH verified AS (
+            UPDATE receiving_visits v SET plate_override=false, plate_override_needs_review=false,
+                updated_at=now(), version=version+1
+            FROM jsonb_to_recordset($1) AS s(doc_id text, vehicle text)
+            WHERE v.official_gate_entry_ref=s.doc_id AND v.plate_override_needs_review
+              AND v.voided_at IS NULL AND v.gate_duplicate_of IS NULL
+              AND NULLIF(BTRIM(s.vehicle),'') IS NOT NULL
+              AND v.vehicle_number_key=kpmpl_plate_key(s.vehicle)
+            RETURNING v.id,v.vehicle_number,v.official_gate_entry_ref
+        ), timeline AS (
+            INSERT INTO timeline_events (visit_id,at,actor,action,detail,source)
+            SELECT id,now(),'DataMan sync','dataman_plate_verified',
+                'Vehicle number matches DataMan gate entry ' || official_gate_entry_ref,'erp'
+            FROM verified RETURNING visit_id
+        )
+        INSERT INTO audit_events (event_type,resource_type,resource_id,action,previous_state,new_state)
+        SELECT 'receiving','receiving_visit',id::text,'receiving.dataman_plate_verified',
+            '{\"plateOverrideNeedsReview\":true}',
+            jsonb_build_object('vehicleNumber',vehicle_number,'source','DataMan','gateEntryRef',official_gate_entry_ref)::text
+        FROM verified")
+            .bind(sqlx::types::Json(rows)).execute(&mut *tx).await
+            .map_err(|error| error.to_string())?;
         tx.commit().await.map_err(|error| error.to_string())?;
         // R8-1: queue every DataMan GRN the update above did not link because another truck
         // already holds it in the same financial year (flag only; nothing is deleted).
@@ -1115,6 +1141,62 @@ mod tests {
 
     #[sqlx::test(migrations = "../../migrations")]
     #[ignore = "requires disposable PostgreSQL"]
+    async fn dataman_vehicle_number_reconciles_only_matching_reviews(pool: PgPool) -> Result<(), Box<dyn std::error::Error>> {
+        let (manual_sync_tx, _) = broadcast::channel(1);
+        let automation = ErpAutomation { pool: pool.clone(), erp: None, poll_interval_secs: 60, manual_sync_tx };
+        for (index, source_plate) in [Some("KA562181"),Some("MH20AB1234"),None].into_iter().enumerate() {
+            let reference = format!("QA-SOURCE-PLATE-{index}");
+            let id: Uuid = sqlx::query_scalar("INSERT INTO receiving_visits
+                (official_gate_entry_ref,vehicle_number,supplier_display_name,material_display_name,created_by,
+                 plate_override,plate_override_needs_review)
+                VALUES ($1,'KA562181','QA supplier','WASTE KRAFT','gate',true,true) RETURNING id")
+                .bind(&reference).fetch_one(&pool).await?;
+            let rows = [serde_json::json!({"doc_id":reference,"vehicle":source_plate})];
+            automation.apply_receiving_enrichment(&rows).await?;
+            automation.apply_receiving_enrichment(&rows).await?;
+            let review: bool = sqlx::query_scalar("SELECT plate_override_needs_review FROM receiving_visits WHERE id=$1")
+                .bind(id).fetch_one(&pool).await?;
+            assert_eq!(review,index!=0);
+            let audit_count: i64 = sqlx::query_scalar("SELECT count(*) FROM audit_events
+                WHERE resource_id=$1 AND action='receiving.dataman_plate_verified'")
+                .bind(id.to_string()).fetch_one(&pool).await?;
+            assert_eq!(audit_count,i64::from(index==0));
+        }
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore = "requires disposable PostgreSQL"]
+    async fn missing_exit_review_resolves_only_after_source_exit(pool: PgPool) -> Result<(), Box<dyn std::error::Error>> {
+        let reference = "QA-MISSING-EXIT";
+        let id: Uuid = sqlx::query_scalar("INSERT INTO receiving_visits
+            (official_gate_entry_ref,vehicle_number,supplier_display_name,material_display_name,created_by)
+            VALUES ($1,'MH04HD8800','QA supplier','WASTE KRAFT','erp_automation') RETURNING id")
+            .bind(reference).fetch_one(&pool).await?;
+        sqlx::query("INSERT INTO erp_reconciliation_queue
+            (table_name,erp_ref,local_ref,discrepancy_type,discrepancy_detail)
+            VALUES ('GateInOut',$1,$2,'missing_exit','Exit unknown')")
+            .bind(reference).bind(id.to_string()).execute(&pool).await?;
+        let (manual_sync_tx, _) = broadcast::channel(1);
+        let automation = ErpAutomation { pool: pool.clone(), erp: None, poll_interval_secs: 60, manual_sync_tx };
+        let mut rows = [serde_json::json!({"doc_id":reference,"exited_at":null})];
+        automation.apply_receiving_enrichment(&rows).await?;
+        let status: String = sqlx::query_scalar("SELECT status FROM erp_reconciliation_queue WHERE local_ref=$1")
+            .bind(id.to_string()).fetch_one(&pool).await?;
+        assert_eq!(status, "open");
+        rows[0]["exited_at"] = serde_json::json!(Utc::now());
+        automation.apply_receiving_enrichment(&rows).await?;
+        automation.apply_receiving_enrichment(&rows).await?;
+        let (status, actor): (String, Option<String>) = sqlx::query_as(
+            "SELECT status,resolved_by FROM erp_reconciliation_queue WHERE local_ref=$1")
+            .bind(id.to_string()).fetch_one(&pool).await?;
+        assert_eq!(status, "resolved");
+        assert_eq!(actor.as_deref(), Some("erp_automation"));
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore = "requires disposable PostgreSQL"]
     async fn dataman_grn_is_flagged_but_not_recorded_until_qc_acceptance(
         pool: PgPool,
     ) -> Result<(), Box<dyn std::error::Error>> {
@@ -1154,7 +1236,7 @@ mod tests {
         assert_eq!(state, ("not_recorded".to_owned(), None));
         let flag_count: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM receiving_grn_exceptions
-             WHERE visit_id=$1 AND grn_ref='QA-C3-GRN' AND state='pending'",
+             WHERE visit_id=$1 AND grn_ref='QA-C3-GRN' AND state='source_recorded'",
         )
         .bind(visit_id)
         .fetch_one(&pool)
@@ -1164,8 +1246,6 @@ mod tests {
             .bind(visit_id).execute(&pool).await;
         assert!(denied.is_err(), "pre-QC GRN writes must fail at the database boundary");
 
-        sqlx::query("UPDATE receiving_grn_exceptions SET state='held' WHERE visit_id=$1")
-            .bind(visit_id).execute(&pool).await?;
         sqlx::query("UPDATE receiving_visits SET qc_status='accepted' WHERE id=$1")
             .bind(visit_id)
             .execute(&pool)

@@ -79,7 +79,13 @@
 }
 
 @layer base {
-  html { -webkit-text-size-adjust: 100%; background: var(--color-paper); }
+  /* Height reserved at the bottom of the viewport by the phone/tablet tab bar.
+     Zero from the desktop breakpoint up, where the side navigation is shown. */
+  :root { --app-bottom-nav: 0px; }
+  @media (max-width: 1023.98px) {
+    :root { --app-bottom-nav: calc(3.75rem + env(safe-area-inset-bottom, 0px)); }
+  }
+  html { -webkit-text-size-adjust: 100%; background: var(--color-paper); scroll-padding-top: 5rem; }
   body {
     background: var(--color-paper);
     color: var(--color-ink);

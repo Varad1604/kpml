@@ -16,6 +16,18 @@ vi.mock('../../api', async (importOriginal) => {
 
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
 
+it('keeps a truck with an early GRN in the normal QC flow', async () => {
+  qcPage.mockResolvedValue({
+    data: [{ visit: visit({ id: 'held-truck', vehicleNumber: 'KA562181', qcStatus: 'pending', grnQcException: 'current' }), latestRevision: null, lastReturnReason: null }],
+    page: 1, pageSize: 50, total: 1, counts: { pending: 1 },
+  });
+  render(<RouterProvider router={createMemoryRouter([{ path: '/qc', element: <QcQueuePage /> }], { initialEntries: ['/qc'] })} />);
+  expect(await screen.findByText('KA562181')).toBeTruthy();
+  expect(screen.getByText('View inspection')).toBeTruthy();
+  expect(screen.queryByText('Review QC hold')).toBeNull();
+  expect(screen.queryByText('Take sample')).toBeNull();
+});
+
 it('replaces an out-of-range URL, preserves filters, and reloads the last page', async () => {
   qcPage.mockImplementation(({ page }: { page: number }) => Promise.resolve({
     data: page === 2 ? [{ visit: visit({ qcStatus: 'submitted', vehicleNumber: 'MH04AB1234' }), latestRevision: 1, lastReturnReason: null }] : [],

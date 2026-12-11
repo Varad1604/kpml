@@ -79,8 +79,6 @@ const cardsByRole: Record<RoleCode, { main: HomeCard[]; more: HomeCard[] }> = {
     main: [
       ...reviewerCards.main,
       { id: 'qcq', title: 'Trucks waiting for QC', desc: 'View trucks waiting for a sample.', to: '/qc', icon: FlaskConical, count: 'qcWaiting', countText: waiting },
-      { id: 'grn-exceptions', title: 'GRN before QC exceptions', desc: 'View current truck exceptions.', to: '/receiving/grn-qc-exceptions', icon: Receipt,
-        cap: 'grn.exception.view', count: 'grnExceptions', countText: (n) => `${n} current` },
     ],
   },
   plant_head: reviewerCards,
